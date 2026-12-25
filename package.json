@@ -1,0 +1,37 @@
+{
+  "name": "tokensip",
+  "version": "0.2.0",
+  "description": "Sip tokens, don't gulp them. Multi-level semantic context compression MCP server & CLI for docs, code, SQL, and JSON.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "bin": {
+    "tokensip": "./bin/tokensip.mjs"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "mcp",
+    "tokens",
+    "context",
+    "compression",
+    "ai-agents",
+    "llm",
+    "bm25",
+    "markdown"
+  ],
+  "scripts": {
+    "start": "node bin/tokensip.mjs mcp",
+    "test": "node --test test/tokensip.test.mjs",
+    "bench": "node bench/run-bench.mjs"
+  }
+}
