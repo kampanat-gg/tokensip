@@ -73,3 +73,72 @@ console.log('|---|---:|---:|---:|');
 console.log(`| Repo File Map (\`L0\`) | ${codeCorpus.totalFullTok} tok | ${codeL0Tok} tok | **-${pct(codeL0Tok, codeCorpus.totalFullTok)}%** |`);
 console.log(`| Single-File Skeleton (\`L1\` \`engine.mjs\`) | ${targetFile.estFullTok} tok | ${codeL1Tok} tok | **-${pct(codeL1Tok, targetFile.estFullTok)}%** |`);
 console.log(`| Single Function (\`L2\` \`bm25Search\`) | ${codeCorpus.totalFullTok} tok | ${codeL2Tok} tok | **-${pct(codeL2Tok, codeCorpus.totalFullTok)}%** |`);
+
+// Suite C: Multi-Agent Workflow (4 Subagents: pstack/gstack-style)
+const getFile = (rel) => {
+  const f = codeCorpus.activeDocs.find((d) => d.path === rel);
+  if (!f) throw new Error(`Benchmark fixture missing: ${rel}`);
+  return f;
+};
+const mustExtract = (file, sym) => {
+  const out = formatItemL2(file, sym);
+  if (out.includes('(NOT FOUND)')) throw new Error(`Symbol not found: ${file.path}#${sym}`);
+  return out;
+};
+
+const fEngine = getFile('src/engine.mjs');
+const fParser = getFile('src/code-parser.mjs');
+const fMcp = getFile('src/mcp.mjs');
+const fBin = getFile('bin/tokensip.mjs');
+const fInit = getFile('src/init.mjs');
+const fStats = getFile('src/stats.mjs');
+const fTest = getFile('test/tokensip.test.mjs');
+
+const explorerHits = bm25Search(codeCorpus.activeDocs, 'bm25Search assertInsideRoot', 2);
+const agents = [
+  {
+    name: 'Explorer',
+    role: 'L0 map + BM25 top 2 (L1)',
+    fullTok: [fEngine, fParser, fMcp, fBin, fInit].reduce((s, f) => s + f.estFullTok, 0),
+    sipTok: codeL0Tok + estimateTokens(explorerHits.map((h) => formatItemL1(h.doc)).join('\n\n')),
+  },
+  {
+    name: 'Designer',
+    role: 'L1 skeletons (engine, parser, mcp)',
+    fullTok: [fEngine, fParser, fMcp].reduce((s, f) => s + f.estFullTok, 0),
+    sipTok: [fEngine, fParser, fMcp].reduce((s, f) => s + estimateTokens(formatItemL1(f)), 0),
+  },
+  {
+    name: 'Builder',
+    role: 'L2 x2 funcs + L3 stats.mjs (edit)',
+    fullTok: [fEngine, fMcp, fStats, fTest].reduce((s, f) => s + f.estFullTok, 0),
+    sipTok:
+      estimateTokens(mustExtract(fEngine, 'bm25Search')) +
+      estimateTokens(mustExtract(fMcp, 'handleToolCall')) +
+      fStats.estFullTok,
+  },
+  {
+    name: 'Verifier',
+    role: 'L1 stats + L2 handleToolCall & recordSavings',
+    fullTok: [fEngine, fMcp, fStats, fTest].reduce((s, f) => s + f.estFullTok, 0),
+    sipTok:
+      estimateTokens(formatItemL1(fStats)) +
+      estimateTokens(mustExtract(fMcp, 'handleToolCall')) +
+      estimateTokens(mustExtract(fStats, 'recordSavings')),
+  },
+];
+
+const totalFullC = agents.reduce((s, a) => s + a.fullTok, 0);
+const totalSipC = agents.reduce((s, a) => s + a.sipTok, 0);
+const savedC = totalFullC - totalSipC;
+const usd3Per100 = ((savedC * 100) / 1_000_000) * 3;
+const usd15Per100 = ((savedC * 100) / 1_000_000) * 15;
+
+console.log('\n## Suite C — Multi-Agent Loop (4 Subagents · pstack/gstack style)');
+console.log('| Subagent | `tokensip` Strategy | Full (`read_file`) | With `tokensip` | Saved |');
+console.log('|---|---|---:|---:|---:|');
+for (const a of agents) {
+  console.log(`| ${a.name} | ${a.role} | ${a.fullTok} tok | ${a.sipTok} tok | **-${pct(a.sipTok, a.fullTok)}%** |`);
+}
+console.log(`| **Total (4 agents)** | **L0→L1→L2, L3 only on edit** | **${totalFullC} tok** | **${totalSipC} tok** | **-${pct(totalSipC, totalFullC)}%** |`);
+console.log(`\nEst. saved per 100 runs (${(savedC * 100).toLocaleString()} tok): $${usd3Per100.toFixed(2)} (@$3/1M) · $${usd15Per100.toFixed(2)} (@$15/1M)`);
