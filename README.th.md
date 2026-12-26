@@ -86,7 +86,13 @@ flowchart LR
 
 ต้องใช้ **Node.js >= 18** ไม่มี dependency ภายนอกให้ติดตั้งเพิ่ม
 
-### วิธีที่ A — Clone และ Link ใช้งานบนเครื่อง (ใช้ได้ทันที)
+### วิธีที่ A — รันทันทีจาก GitHub (`npx` ไม่ต้อง clone)
+
+```bash
+npx -y github:kampanat-gg/tokensip init --dir .
+```
+
+### วิธีที่ B — Clone และ Link ใช้งานบนเครื่อง
 
 ```bash
 git clone https://github.com/kampanat-gg/tokensip.git
@@ -94,7 +100,7 @@ cd tokensip
 npm link
 ```
 
-### วิธีที่ B — เรียกผ่าน `npx` (เมื่อ publish ขึ้น npm แล้ว)
+### วิธีที่ C — เรียกผ่าน npm (`npx`, เมื่อ publish ขึ้น npm แล้ว)
 
 ```bash
 npx -y tokensip init --dir .

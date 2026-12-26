@@ -86,7 +86,13 @@ When a corpus exceeds **80 active files** (`DEFAULT_ROLLUP_THRESHOLD = 80`), `si
 
 Requires **Node.js >= 18**. Zero dependencies to install.
 
-### Option A — Clone & Link Locally (works today)
+### Option A — Instant Run via GitHub (`npx`, zero clone)
+
+```bash
+npx -y github:kampanat-gg/tokensip init --dir .
+```
+
+### Option B — Clone & Link Locally
 
 ```bash
 git clone https://github.com/kampanat-gg/tokensip.git
@@ -94,7 +100,7 @@ cd tokensip
 npm link
 ```
 
-### Option B — Run via `npx` (once published to npm)
+### Option C — Run via npm (`npx`, once published)
 
 ```bash
 npx -y tokensip init --dir .

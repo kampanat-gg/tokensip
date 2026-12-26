@@ -4,6 +4,18 @@
   "description": "Sip tokens, don't gulp them. Multi-level semantic context compression MCP server & CLI for docs, code, SQL, and JSON.",
   "type": "module",
   "license": "MIT",
+  "author": "Kampanat Namkorn (https://github.com/kampanat-gg)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kampanat-gg/tokensip.git"
+  },
+  "homepage": "https://github.com/kampanat-gg/tokensip#readme",
+  "bugs": {
+    "url": "https://github.com/kampanat-gg/tokensip/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=18.0.0"
   },
