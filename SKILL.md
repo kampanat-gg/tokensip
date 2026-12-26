@@ -1,0 +1,32 @@
+---
+name: tokensip
+description: Progressive 4-level semantic context compression workflow (L0 index -> L1 pack/skeleton -> L2 section/symbol -> L3 verbatim) using the tokensip MCP server or CLI for Markdown docs, JS/TS/JSX/TSX, Python, SQL, and JSON.
+license: MIT
+---
+
+# tokensip — Sip Tokens, Don't Gulp Them
+
+Follow this disciplined reading workflow to cut token usage by 88–99% without losing accuracy:
+
+## 1. Sip Before Gulping (`L0 -> L1 -> L2 -> L3`)
+1. **L0 — Locate first:** Before opening full files, call `sip_index()` (or `sip_search({ query })`).
+2. **L1 — Read structure:** Call `sip_pack({ target })` to inspect a Markdown semantic pack or bodyless code/SQL/JSON skeleton with line ranges.
+3. **L2 — Zoom into exact logic:** Call `sip_extract({ target, section, level: 2 })` for one `#heading`, function, class, SQL object, or JSON dot-path.
+4. **L3 — Full verbatim only when needed:** Call `sip_extract({ target, level: 3 })` (or read the raw file) **only** when editing that file or verifying exact source lines.
+
+## 2. Large Repo Zoom-In (`>80` active files)
+- When `sip_index()` returns an automatic directory rollup, do **not** immediately pass `flat: true`.
+- Zoom into the relevant subfolder with `sip_index({ dir: "<folder>" })` (or filter with `scope: "docs" | "code"`).
+
+## 3. CLI Fallback (When MCP Is Not Connected)
+If `sip_*` MCP tools are unavailable in this session, run the local CLI instead:
+- `tokensip index [--dir <folder>] [--scope all|docs|code]`
+- `tokensip find "<query>" [--top 5] [--level 0|1|2]`
+- `tokensip pack <path>`
+- `tokensip extract <path[#section|symbol|json.path]> [--level 2|3]`
+
+## 4. Keep Packs & Lifecycle Clean
+- When changing a major contract, rule, or architecture spec, update its `<!-- tokensip:pack ... -->` block (keep it concise, `<= 250` tokens).
+- Mark replaced specs with `status: superseded` or `status: deprecated` in YAML frontmatter so they stop polluting search recall.
+- Before shipping, run `tokensip check --dir docs --ttl 180 --strict` to catch broken `SRC:` refs, bloated packs, or stale docs.
+- Never bypass root boundaries; all paths stay relative to the workspace root.

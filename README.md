@@ -154,6 +154,8 @@ Add these 3 lines to your `AGENTS.md`, `CLAUDE.md`, or `.cursorrules`:
 - Only call `sip_extract(level=3)` or read the raw file when you are editing or verifying exact source lines.
 ```
 
+> Prefer a drop-in rule file? Load [`SKILL.md`](./SKILL.md) directly as a standalone Agent Skill.
+
 ---
 
 ## Supported Languages & Formats
@@ -291,6 +293,7 @@ tokensip/
 │   └── ci.yml              # Matrix CI (Node 18 / 20 / 22)
 ├── README.md
 ├── README.th.md
+├── SKILL.md            # Standalone Agent Skill for token-sipping workflow
 └── LICENSE                 # MIT
 ```
 

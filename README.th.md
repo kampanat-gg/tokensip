@@ -152,6 +152,8 @@ tokensip find "auth"       # ค้นหาด้วย BM25 ทั้ง docs 
 - Only call `sip_extract(level=3)` or read the raw file when you are editing or verifying exact source lines.
 ```
 
+> ใช้งานแบบไฟล์ Skill แยกได้เลย: โหลด [`SKILL.md`](./SKILL.md) ไปวางในโปรเจกต์เพื่อสอนวินัยให้ Agent เรียก `sip_*` อัตโนมัติ
+
 ---
 
 ## ภาษาและรูปแบบไฟล์ที่รองรับ
@@ -289,6 +291,7 @@ tokensip/
 │   └── ci.yml              # Matrix CI (Node 18 / 20 / 22)
 ├── README.md
 ├── README.th.md
+├── SKILL.md            # Standalone Agent Skill สอนวินัย sip โทเคน
 └── LICENSE                 # MIT
 ```
 
