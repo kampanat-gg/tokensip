@@ -156,7 +156,7 @@ Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` 
 - **Safe previews & stats:** redacts sensitive keys (`key`/`secret`/`token`/`pass`/`auth`) in JSON/YAML/TOML `L1` skeletons; `.tokensip/stats.json` stores numeric counters only.
 
 ```bash
-npm test      # run node --test suite (26/26)
+npm test      # run node --test suite (27/27)
 npm run bench # reproduce Suite A, B, and C benchmarks
 ```
 

@@ -60,5 +60,6 @@ export { VALID_CLIENTS, runInit } from './init.mjs';
 export {
   MCP_TOOLS,
   handleToolCall,
+  resolveMcpRoot,
   startMcpServer,
 } from './mcp.mjs';

@@ -262,10 +262,32 @@ function parseContentLengthHeader(header) {
   return { ok: true, length: foundLen };
 }
 
+export function resolveMcpRoot(rawRoot = process.cwd(), explicitRoot = false) {
+  const resolved = path.resolve(rawRoot);
+  if (explicitRoot) return resolved;
+  const pluginDir = path.dirname(resolved);
+  const agentsDir = path.dirname(pluginDir);
+  if (
+    path.basename(resolved) === 'tokensip'
+    && path.basename(pluginDir) === 'plugins'
+    && (path.basename(agentsDir) === '.agents' || path.basename(agentsDir) === '.agent')
+  ) {
+    try {
+      const lst = fs.lstatSync(path.join(resolved, 'plugin.json'));
+      if (lst.isFile() && !lst.isSymbolicLink()) {
+        return path.resolve(resolved, '../../..');
+      }
+    } catch {
+      // Fall back to resolved cwd
+    }
+  }
+  return resolved;
+}
+
 export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope = 'all', explicitRoot = false } = {}) {
   let useContentLength = false;
   let buffer = Buffer.alloc(0);
-  let activeRootDir = rootDir;
+  let activeRootDir = resolveMcpRoot(rootDir, explicitRoot);
   let clientSupportsRoots = false;
   let nextServerReqId = 1;
   const pendingRootsReqIds = new Set();

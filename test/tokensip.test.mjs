@@ -1253,3 +1253,49 @@ test('MCP STDIO server tracks workspace root via roots/list unless --root is exp
     fs.rmSync(targetRepo, { recursive: true, force: true });
   }
 });
+
+test('MCP STDIO server auto-resolves project root when launched from .agents/plugins/tokensip', async () => {
+  const repo = makeFullProject();
+  try {
+    runInit(repo, { dir: '.', scope: 'all', client: 'antigravity' });
+    const pluginCwd = path.join(repo, '.agents', 'plugins', 'tokensip');
+    const child = spawn(process.execPath, [BIN_PATH, 'mcp', '--dir', '.', '--scope', 'all'], {
+      cwd: pluginCwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let buf = '';
+    const byId = new Map();
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.id !== undefined && byId.has(msg.id)) {
+          byId.get(msg.id)(msg);
+          byId.delete(msg.id);
+        }
+      }
+    });
+    const call = (id, method, params = {}) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      byId.set(id, (m) => { clearTimeout(t); resolve(m); });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      await call(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {} });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      const idxRes = await call(2, 'tools/call', { name: 'sip_index', arguments: {} });
+      const text = idxRes.result?.content?.[0]?.text || '';
+      assert.equal(Boolean(idxRes.result?.isError), false);
+      assert.match(text, /auth\.ts|billing/i);
+      assert.doesNotMatch(text, /plugin\.json/i);
+    } finally {
+      child.kill('SIGTERM');
+    }
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
