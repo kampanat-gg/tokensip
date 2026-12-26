@@ -130,4 +130,4 @@ npm test      # run node --test suite
 npm run bench # reproduce benchmarks above
 ```
 
-MIT © [kampanat-gg](https://github.com/kampanat-gg)
+MIT © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)

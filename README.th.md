@@ -130,4 +130,4 @@ npm test      # รันชุดทดสอบ node --test
 npm run bench # รัน benchmark ซ้ำ
 ```
 
-MIT © [kampanat-gg](https://github.com/kampanat-gg)
+MIT © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)
