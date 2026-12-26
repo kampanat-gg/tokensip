@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import {
+  PACKAGE_VERSION,
   bm25Search,
   estimateTokens,
   formatCheckReport,
@@ -17,13 +18,13 @@ import {
   loadCorpus,
   readStats,
   recordSavings,
-  resolveItem,
+  resolveTargetFast,
   runCheck,
   runInit,
   startMcpServer,
 } from '../src/index.mjs';
 
-const VERSION = '0.2.1';
+const VERSION = PACKAGE_VERSION;
 const argv = process.argv.slice(2);
 const cmd = argv[0] || '--help';
 const rest = argv.slice(1);
@@ -53,7 +54,7 @@ function getPositionals() {
 
 const ROOT = path.resolve(getOpt('--root', process.cwd()));
 const HAS_DIR = rest.includes('--dir');
-const DEFAULT_DIR = (cmd === 'init' || cmd === 'check') ? 'docs' : '.';
+const DEFAULT_DIR = cmd === 'check' ? 'docs' : '.';
 const DIR = getOpt('--dir', DEFAULT_DIR);
 const SCOPE_RAW = getOpt('--scope', 'all');
 const SCOPE = ['all', 'docs', 'code'].includes(SCOPE_RAW) ? SCOPE_RAW : 'all';
@@ -65,10 +66,10 @@ function printHelp() {
   console.log(`tokensip v${VERSION} — Sip tokens, don't gulp them.
 
 Usage:
-  tokensip init [--dir docs] [--no-mcp]
+  tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]
   tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
   tokensip pack <path> [--dir .] [--json]
-  tokensip extract <path[#section|symbol|json.path]> [--level 2|3] [--dir .]
+  tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
   tokensip find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--json]
   tokensip stats [--json]
   tokensip check [--dir docs] [--ttl 180] [--strict]
@@ -80,8 +81,8 @@ if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
 } else if (cmd === '--version' || cmd === '-v') {
   console.log(VERSION);
 } else if (cmd === 'init') {
-  const res = runInit(ROOT, { dir: DIR, noMcp: hasFlag('--no-mcp') });
-  console.log(`Initialized tokensip (${res.docsCount} active docs · ~${res.fullTok.toLocaleString()} tok -> L0 ~${res.l0Tok.toLocaleString()} tok, -${res.savingsPct}%)`);
+  const res = runInit(ROOT, { dir: DIR, scope: SCOPE, noMcp: hasFlag('--no-mcp') });
+  console.log(`Initialized tokensip (${res.filesCount} active file(s) · ~${res.fullTok.toLocaleString()} tok -> L0 ~${res.l0Tok.toLocaleString()} tok, -${res.savingsPct}%)`);
   console.log(`  Index: ${res.indexPath}`);
   if (res.mcpUpdated) console.log(`  MCP:   ${res.mcpPath} (merged "tokensip" server)`);
   if (res.mcpWarning) console.warn(`  Warn:  ${res.mcpWarning}`);
@@ -102,21 +103,31 @@ if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
 } else if (cmd === 'pack') {
   const target = positionals[0];
   if (!target) { console.error('Usage: tokensip pack <path>'); process.exit(1); }
-  const { allDocs } = loadCorpus(ROOT, { dir: HAS_DIR ? DIR : '.', scope: 'all', includeDeprecated: true });
-  const item = resolveItem(ROOT, allDocs, target);
+  let item;
+  try {
+    item = resolveTargetFast(ROOT, target, { docsDir: HAS_DIR ? DIR : '.', includeDeprecated: true });
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   if (!item) { console.error(`File not found: ${target}`); process.exit(1); }
   const out = formatItemL1(item);
   recordSavings(ROOT, { action: 'pack_l1', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
   console.log(AS_JSON ? JSON.stringify({ path: item.path, kind: item.kind, fullTok: item.estFullTok, servedTok: estimateTokens(out), output: out }, null, 2) : out);
 } else if (cmd === 'extract') {
   const raw = positionals[0];
-  if (!raw) { console.error('Usage: tokensip extract <path[#section|symbol]> [--level 2|3]'); process.exit(1); }
+  if (!raw) { console.error('Usage: tokensip extract <path[#section|symbol|L10-L50]> [--level 2|3]'); process.exit(1); }
   const hashIdx = raw.indexOf('#');
   const target = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
   const section = hashIdx >= 0 ? raw.slice(hashIdx + 1) : '';
   const level = Number.parseInt(getOpt('--level', '2'), 10) === 3 ? 3 : 2;
-  const { allDocs } = loadCorpus(ROOT, { dir: HAS_DIR ? DIR : '.', scope: 'all', includeDeprecated: true });
-  const item = resolveItem(ROOT, allDocs, target);
+  let item;
+  try {
+    item = resolveTargetFast(ROOT, target, { docsDir: HAS_DIR ? DIR : '.', includeDeprecated: true });
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
   if (!item) { console.error(`File not found: ${target}`); process.exit(1); }
   const out = level === 3 ? item.content : formatItemL2(item, section);
   recordSavings(ROOT, { action: `extract_l${level}`, fullTok: item.estFullTok, servedTok: estimateTokens(out) });

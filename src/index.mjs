@@ -1,10 +1,12 @@
 export {
   DEFAULT_ROLLUP_THRESHOLD,
   DEPRECATED_STATUSES,
+  PACKAGE_VERSION,
   analyzeDoc,
   assertInsideRoot,
   bm25Search,
   estimateTokens,
+  extractLineRange,
   extractPackBlock,
   formatDirectoryRollup,
   formatIndexOutput,
@@ -16,9 +18,11 @@ export {
   formatL2,
   loadCorpus,
   loadDocs,
+  loadIgnoreMatcher,
   parseFrontmatter,
   resolveDoc,
   resolveItem,
+  resolveTargetFast,
 } from './engine.mjs';
 
 export {
@@ -28,10 +32,14 @@ export {
   formatCodeL1,
   formatCodeL2,
   isCodeFile,
+  parseGo,
   parseJsTs,
   parseJson,
   parsePython,
+  parseRust,
   parseSql,
+  parseToml,
+  parseYaml,
 } from './code-parser.mjs';
 
 export {

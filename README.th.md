@@ -1,6 +1,6 @@
 # tokensip
 
-Sip tokens, don't gulp them. MCP server และ CLI แบบ local-first ที่ย่อเอกสาร Markdown, JS/TS/JSX/TSX, Python, SQL และ JSON เป็น 4 ระดับ (`L0`–`L3`)
+Sip tokens, don't gulp them. MCP server และ CLI แบบ local-first ที่ย่อเอกสาร Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML และ TOML เป็น 4 ระดับ (`L0`–`L3`)
 
 [English](./README.md) | ภาษาไทย · [npm](https://www.npmjs.com/package/tokensip) · Node >= 18 · 0 dependencies · MIT
 
@@ -37,7 +37,7 @@ npx -y tokensip init --dir .
 | :--- | :--- | :--- | :--- |
 | `L0` | Stub 1 บรรทัด (path, title, status, tok) | Stub 1 บรรทัด (path, exports/symbols, บรรทัด) | หาไฟล์ที่เกี่ยวข้องก่อน |
 | `L1` | Semantic pack หรือสรุปอัตโนมัติ | โครงแบบไม่มี body (signatures, classes, tables, keys) | อ่านโครงสร้างโดยไม่อ่านโค้ดทั้งหมด |
-| `L2` | เฉพาะ `#heading` พร้อมเลขบรรทัด | เฉพาะฟังก์ชัน, คลาส, SQL object หรือ JSON dot-path | เจาะกฎหรือฟังก์ชันเดียว |
+| `L2` | เฉพาะ `#heading` หรือช่วงบรรทัด (`L10-L50`) | เฉพาะฟังก์ชัน, คลาส, SQL object, JSON dot-path หรือช่วงบรรทัด | เจาะกฎหรือโค้ดเฉพาะช่วง |
 | `L3` | ไฟล์เต็มต้นฉบับ (lossless) | ไฟล์เต็มต้นฉบับ (lossless) | ตอนแก้ไขหรือยืนยันบรรทัดจริง |
 
 เมื่อไฟล์ active เกิน `80` ไฟล์ `sip_index` จะสรุประดับโฟลเดอร์ให้อัตโนมัติ ใช้ `dir` เพื่อซูมเข้าโฟลเดอร์ย่อย หรือ `flat: true` (`--flat`) เพื่อแสดงทุกไฟล์
@@ -49,9 +49,9 @@ npx -y tokensip init --dir .
 | Docs (10 active + ซ่อน 2 superseded) · `L0` index | 2,692 tok | 288 tok | -89% |
 | Docs · `L1` BM25 top 2 (`sip_search`) | 2,692 tok | 99 tok | -96% |
 | Docs · `L2` หัวข้อเดียว (`sip_extract`) | 2,692 tok | 45 tok | -98% |
-| Code (`tokensip`, 11 ไฟล์) · `L0` repo map | 19,878 tok | 196 tok | -99% |
-| Code (`src/engine.mjs`) · `L1` skeleton | 3,518 tok | 407 tok | -88% |
-| Code (`bm25Search`) · `L2` ฟังก์ชันเดียว | 19,878 tok | 399 tok | -98% |
+| Code (`tokensip`, 11 ไฟล์) · `L0` repo map | 24,535 tok | 195 tok | -99% |
+| Code (`src/engine.mjs`) · `L1` skeleton | 4,384 tok | 471 tok | -89% |
+| Code (`bm25Search`) · `L2` ฟังก์ชันเดียว | 24,535 tok | 399 tok | -98% |
 | Monorepo ทดสอบ (200 ไฟล์) · `L0` auto-rollup | — | 69 tok (5 โฟลเดอร์) | — |
 
 Schema ของ MCP tools ทั้ง 5 ตัวรวม ~450 tokens และ `tokensip init` ใช้ `0` LLM tokens
@@ -63,10 +63,13 @@ Schema ของ MCP tools ทั้ง 5 ตัวรวม ~450 tokens แล�
 | Markdown | `.md` | `<!-- tokensip:pack -->` / `<!-- bk:pack -->` หรือ auto-pack; ตัดตาม `#heading` |
 | JS / TS / JSX / TSX | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx` | Signature & class แบบข้าม string/comment; ตัดตาม symbol |
 | Python | `.py` | Signature, class & decorator (ไม่หลง docstring); ตัดตาม symbol |
+| Go | `.go` | `func`, receiver methods & `type` (ข้าม string/comment); ตัดตาม symbol |
+| Rust | `.rs` | `fn`, `struct`, `enum`, `trait`, `impl`, `mod` (ข้าม string/comment); ตัดตาม symbol |
 | SQL | `.sql` | `CREATE TABLE`, `INDEX`, `VIEW`, `FUNCTION`; ตัดตาม object |
 | JSON | `.json` | โครง key (รองรับไฟล์ JSON เสีย); ตัดตาม dot-path เช่น `scripts.test` |
+| YAML / TOML | `.yml`, `.yaml`, `.toml` | Key ระดับบน & `[table]` พร้อมเลขบรรทัด |
 
-ข้าม `node_modules`, `dist`, `build`, `coverage`, `.git`, `.tokensip`, `.next`, `.nuxt`, lockfiles และไฟล์เกิน `512 KB` อัตโนมัติ
+รองรับ `.gitignore` และ `.tokensipignore` พร้อมข้ามโฟลเดอร์ build/vendor/venv (`node_modules`, `dist`, `target`, `venv`, `vendor` ฯลฯ), lockfiles, `*.min.*`/`*.bundle.*` และไฟล์เกิน `512 KB` อัตโนมัติ
 
 ## MCP Tools
 
@@ -74,17 +77,17 @@ Schema ของ MCP tools ทั้ง 5 ตัวรวม ~450 tokens แล�
 | :--- | :--- | :--- |
 | `sip_index` | `dir?`, `flat?`, `scope?`, `includeDeprecated?` | `L0` stub หรือสรุปโฟลเดอร์อัตโนมัติ (`>80` ไฟล์) |
 | `sip_pack` | `target` | `L1` pack หรือโครงไฟล์พร้อมเลขบรรทัด |
-| `sip_extract` | `target`, `section?`, `level?` (`2\|3`) | `L2` section/symbol/path หรือ `L3` ไฟล์เต็ม |
-| `sip_search` | `query`, `scope?`, `top?`, `level?`, `includeDeprecated?` | ค้นหา BM25 (รองรับภาษาไทย, ซ่อน deprecated เป็นค่าเริ่มต้น) |
+| `sip_extract` | `target`, `section?`, `level?` (`2\|3`) | `L2` section/symbol/path/`L10-L50` หรือ `L3` ไฟล์เต็ม |
+| `sip_search` | `query`, `dir?`, `scope?`, `top?`, `level?`, `includeDeprecated?` | ค้นหา BM25 (รองรับภาษาไทย, ซ่อน deprecated เป็นค่าเริ่มต้น) |
 | `sip_stats` | — | สถิติประหยัดโทเคนและยอด USD โดยประมาณจาก `.tokensip/stats.json` |
 
 ## CLI
 
 ```text
-tokensip init [--dir docs] [--no-mcp]
+tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]
 tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
 tokensip pack <path> [--dir .] [--json]
-tokensip extract <path[#section|symbol|json.path]> [--level 2|3] [--dir .]
+tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
 tokensip find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--json]
 tokensip stats [--json]
 tokensip check [--dir docs] [--ttl 180] [--strict]

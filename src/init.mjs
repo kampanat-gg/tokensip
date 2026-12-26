@@ -6,19 +6,19 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { estimateTokens, formatL0, loadDocs } from './engine.mjs';
+import { estimateTokens, formatIndexOutput, loadCorpus } from './engine.mjs';
 
-export function runInit(rootDir, { dir = 'docs', noMcp = false } = {}) {
-  const { activeDocs, skippedDeprecated, totalFullTok } = loadDocs(rootDir, { dir });
-  const l0Lines = activeDocs.map(formatL0);
+export function runInit(rootDir, { dir = '.', scope = 'all', noMcp = false } = {}) {
+  const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, { dir, scope });
+  const { text: indexText } = formatIndexOutput(activeDocs);
   const indexBody = [
     '# tokensip Index (L0 Central Directory)',
     '',
-    `> Auto-generated (${activeDocs.length} active doc(s)${skippedDeprecated ? `, ${skippedDeprecated} deprecated/superseded hidden` : ''}).`,
+    `> Auto-generated (${activeDocs.length} active file(s)${skippedDeprecated ? `, ${skippedDeprecated} deprecated/superseded hidden` : ''}).`,
     '> Sip first (`L0`/`L1`), extract deeper only when needed (`L2`/`L3`).',
     '',
     '```text',
-    ...l0Lines,
+    indexText,
     '```',
     '',
   ].join('\n');
@@ -27,7 +27,7 @@ export function runInit(rootDir, { dir = 'docs', noMcp = false } = {}) {
   fs.mkdirSync(path.dirname(indexPath), { recursive: true });
   fs.writeFileSync(indexPath, indexBody, 'utf8');
 
-  const l0Tok = estimateTokens(l0Lines.join('\n'));
+  const l0Tok = estimateTokens(indexText);
   const savingsPct = totalFullTok > 0 ? Math.max(0, Math.round((1 - l0Tok / totalFullTok) * 100)) : 0;
 
   let mcpPath = path.join(rootDir, '.mcp.json');
@@ -57,7 +57,7 @@ export function runInit(rootDir, { dir = 'docs', noMcp = false } = {}) {
     if (canWrite) {
       config.mcpServers.tokensip = {
         command: 'npx',
-        args: ['-y', 'tokensip', 'mcp', '--dir', dir],
+        args: ['-y', 'tokensip', 'mcp', '--dir', dir, '--scope', scope],
       };
       fs.writeFileSync(mcpPath, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
       mcpUpdated = true;
@@ -66,6 +66,7 @@ export function runInit(rootDir, { dir = 'docs', noMcp = false } = {}) {
 
   return {
     docsCount: activeDocs.length,
+    filesCount: activeDocs.length,
     skippedDeprecated,
     fullTok: totalFullTok,
     l0Tok,

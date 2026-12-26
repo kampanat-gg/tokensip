@@ -4,6 +4,7 @@
  */
 
 import {
+  PACKAGE_VERSION,
   assertInsideRoot,
   bm25Search,
   estimateTokens,
@@ -12,11 +13,11 @@ import {
   formatItemL1,
   formatItemL2,
   loadCorpus,
-  resolveItem,
+  resolveTargetFast,
 } from './engine.mjs';
 import { formatStatsReport, readStats, recordSavings } from './stats.mjs';
 
-const SERVER_INFO = { name: 'tokensip', version: '0.2.1' };
+const SERVER_INFO = { name: 'tokensip', version: PACKAGE_VERSION };
 const DEFAULT_PROTOCOL = '2024-11-05';
 
 export const MCP_TOOLS = [
@@ -48,13 +49,13 @@ export const MCP_TOOLS = [
   },
   {
     name: 'sip_extract',
-    description: 'Extract L2 specific heading section / function / class / SQL table / JSON path, or L3 full verbatim lossless file.',
+    description: 'Extract L2 heading section / symbol / SQL object / JSON path / line range (e.g. "L10-L50"), or L3 full verbatim lossless file.',
     inputSchema: {
       type: 'object',
       properties: {
         target: { type: 'string', description: 'Relative file path or doc ID.' },
-        section: { type: 'string', description: 'Heading substring (md), symbol name (code/sql), or dot-path (json) for L2.' },
-        level: { type: 'integer', enum: [2, 3], description: '2 = section/symbol/TOC extract, 3 = full lossless file.' },
+        section: { type: 'string', description: 'Heading substring (md), symbol name (code/sql), dot-path (json), or line range (e.g. "L10-L50") for L2.' },
+        level: { type: 'integer', enum: [2, 3], description: '2 = section/symbol/line-range/TOC extract, 3 = full lossless file.' },
       },
       required: ['target'],
       additionalProperties: false,
@@ -67,6 +68,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Keywords, symbol names, domain IDs, or question terms.' },
+        dir: { type: 'string', description: 'Optional relative subfolder to scope search (e.g. "src/auth").' },
         scope: { type: 'string', enum: ['all', 'docs', 'code'], description: 'Filter corpus scope (default all).' },
         top: { type: 'integer', description: 'Max results to return (default 5).' },
         level: { type: 'integer', enum: [0, 1, 2], description: 'Output detail level (default 1).' },
@@ -110,26 +112,24 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     return toolText(out);
   }
   if (name === 'sip_pack') {
+    let item;
     try {
-      assertInsideRoot(rootDir, args.target);
+      item = resolveTargetFast(rootDir, args.target, { docsDir, includeDeprecated: true });
     } catch {
       return toolText(`Path escapes workspace root: ${args.target}`, true);
     }
-    const { allDocs } = loadCorpus(rootDir, { dir: docsDir, scope: 'all', includeDeprecated: true });
-    const item = resolveItem(rootDir, allDocs, args.target);
     if (!item) return toolText(`File not found: ${args.target}`, true);
     const out = formatItemL1(item);
     recordSavings(rootDir, { action: 'sip_pack', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
   if (name === 'sip_extract') {
+    let item;
     try {
-      assertInsideRoot(rootDir, args.target);
+      item = resolveTargetFast(rootDir, args.target, { docsDir, includeDeprecated: true });
     } catch {
       return toolText(`Path escapes workspace root: ${args.target}`, true);
     }
-    const { allDocs } = loadCorpus(rootDir, { dir: docsDir, scope: 'all', includeDeprecated: true });
-    const item = resolveItem(rootDir, allDocs, args.target);
     if (!item) return toolText(`File not found: ${args.target}`, true);
     const level = args.level === 3 ? 3 : 2;
     const out = level === 3 ? item.content : formatItemL2(item, args.section || '');
@@ -137,7 +137,13 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     return toolText(out);
   }
   if (name === 'sip_search') {
-    const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, opts);
+    const requestedDir = typeof args.dir === 'string' && args.dir.trim() ? args.dir.trim() : docsDir;
+    try {
+      assertInsideRoot(rootDir, requestedDir);
+    } catch {
+      return toolText(`Path escapes workspace root: ${requestedDir}`, true);
+    }
+    const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, { ...opts, dir: requestedDir });
     const top = Math.max(1, Math.min(20, Number(args.top) || 5));
     const level = [0, 1, 2].includes(args.level) ? args.level : 1;
     const hits = bm25Search(activeDocs, String(args.query || ''), top);

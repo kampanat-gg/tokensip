@@ -16,11 +16,87 @@ import {
   isCodeFile,
 } from './code-parser.mjs';
 
+export const PACKAGE_VERSION = JSON.parse(
+  fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')
+).version;
+
 export const DEPRECATED_STATUSES = new Set(['deprecated', 'superseded', 'archived']);
 export const DEFAULT_ROLLUP_THRESHOLD = 80;
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.git', '.tokensip', '.next', '.nuxt']);
+const SKIP_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'coverage', '.git', '.tokensip',
+  '.next', '.nuxt', 'target', 'vendor', 'venv', '.venv', '__pycache__',
+  'out', 'tmp', '.turbo', '.cache', '.svelte-kit',
+]);
 const SKIP_FILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb']);
+const MINIFIED_FILE_RE = /\.(?:min|bundle)\.(?:js|mjs|cjs|css)$/i;
+const LINE_RANGE_RE = /^L?(\d+)(?:\s*-\s*L?(\d+))?$/i;
 const MAX_CORPUS_BYTES = 512 * 1024;
+
+function compileIgnorePattern(rawLine) {
+  let pat = rawLine.trim();
+  if (!pat || pat.startsWith('#') || pat.startsWith('!')) return null;
+  const dirOnly = pat.endsWith('/');
+  if (dirOnly) pat = pat.slice(0, -1);
+  const anchored = pat.startsWith('/');
+  if (anchored) pat = pat.slice(1);
+  if (!pat) return null;
+  const hasSlash = pat.includes('/');
+  let reStr = '';
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === '*') {
+      if (pat[i + 1] === '*') {
+        reStr += '.*';
+        i += 1;
+        if (pat[i + 1] === '/') { reStr += '?'; i += 1; }
+      } else {
+        reStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      reStr += '[^/]';
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      reStr += `\\${ch}`;
+    } else {
+      reStr += ch;
+    }
+  }
+  const fullRe = (anchored || hasSlash) ? new RegExp(`^${reStr}(?:/.*)?$`) : new RegExp(`(?:^|/)${reStr}(?:/.*)?$`);
+  return { re: fullRe, dirOnly };
+}
+
+export function loadIgnoreMatcher(rootDir) {
+  const rules = [];
+  for (const name of ['.gitignore', '.tokensipignore']) {
+    const p = path.join(rootDir, name);
+    if (!fs.existsSync(p)) continue;
+    try {
+      const content = fs.readFileSync(p, 'utf8');
+      for (const ln of content.split(/\r?\n/)) {
+        const compiled = compileIgnorePattern(ln);
+        if (compiled) rules.push(compiled);
+      }
+    } catch { /* ignore unreadable ignore file */ }
+  }
+  if (!rules.length) return () => false;
+  return (relPath, isDir = false) => {
+    const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!norm) return false;
+    return rules.some((r) => (!r.dirOnly || isDir) && r.re.test(norm));
+  };
+}
+
+export function extractLineRange(item, query) {
+  const m = String(query || '').trim().match(LINE_RANGE_RE);
+  if (!m) return null;
+  const lines = String(item.content || '').split(/\r?\n/);
+  const total = Math.max(1, lines.length);
+  let a = Number.parseInt(m[1], 10);
+  let b = m[2] ? Number.parseInt(m[2], 10) : a;
+  if (a > b) [a, b] = [b, a];
+  const start = Math.max(1, Math.min(total, a));
+  const end = Math.max(start, Math.min(total, b));
+  return `=== ${item.path} (L${start}-L${end}) ===\n${lines.slice(start - 1, end).join('\n')}`;
+}
 
 export function assertInsideRoot(rootDir, candidatePath) {
   const rootAbs = path.resolve(rootDir);
@@ -150,18 +226,20 @@ export function analyzeDoc(fullPath, relPath) {
   };
 }
 
-function walkFiles(rootDir, curDir, { includeTemplates = false, scope = 'docs' } = {}, out = []) {
+function walkFiles(rootDir, curDir, opts, out = []) {
+  const { includeTemplates = false, scope = 'docs', isIgnored = () => false } = opts;
   if (!fs.existsSync(curDir)) return out;
   for (const entry of fs.readdirSync(curDir, { withFileTypes: true })) {
     if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue;
     const full = path.join(curDir, entry.name);
     const rel = path.relative(rootDir, full).replace(/\\/g, '/');
     if (/(?:^|\/)viewer(?:\/|$)/i.test(rel)) continue;
+    if (isIgnored(rel, entry.isDirectory())) continue;
     if (entry.isDirectory()) {
-      walkFiles(rootDir, full, { includeTemplates, scope }, out);
+      walkFiles(rootDir, full, opts, out);
       continue;
     }
-    if (!entry.isFile() || SKIP_FILES.has(entry.name)) continue;
+    if (!entry.isFile() || SKIP_FILES.has(entry.name) || MINIFIED_FILE_RE.test(entry.name)) continue;
     const isMd = /\.md$/i.test(entry.name);
     const isCode = isCodeFile(entry.name);
     if (isMd && (scope === 'docs' || scope === 'all')) {
@@ -181,7 +259,8 @@ export function loadDocs(rootDir, { dir = 'docs', includeDeprecated = false, inc
 
 export function loadCorpus(rootDir, { dir = '.', scope = 'all', includeDeprecated = false, includeTemplates = false } = {}) {
   const base = assertInsideRoot(rootDir, dir);
-  const files = walkFiles(rootDir, base, { includeTemplates, scope }).sort((a, b) => a.rel.localeCompare(b.rel));
+  const isIgnored = loadIgnoreMatcher(rootDir);
+  const files = walkFiles(rootDir, base, { includeTemplates, scope, isIgnored }).sort((a, b) => a.rel.localeCompare(b.rel));
   const allDocs = files.map((f) => (f.kind === 'code' ? analyzeCodeFile(f.full, f.rel) : analyzeDoc(f.full, f.rel)));
   const skippedDeprecated = allDocs.filter((d) => d.kind === 'doc' && DEPRECATED_STATUSES.has(d.status)).length;
   const activeDocs = includeDeprecated ? allDocs : allDocs.filter((d) => d.kind !== 'doc' || !DEPRECATED_STATUSES.has(d.status));
@@ -198,6 +277,8 @@ export function formatItemL1(item) {
 }
 
 export function formatItemL2(item, sectionOrSymbol = '') {
+  const rangeSlice = extractLineRange(item, sectionOrSymbol);
+  if (rangeSlice !== null) return rangeSlice;
   return item.kind === 'code' ? formatCodeL2(item, sectionOrSymbol) : formatL2(item, sectionOrSymbol);
 }
 
@@ -294,6 +375,17 @@ export function resolveDoc(rootDir, allDocs, target) {
 }
 
 export const resolveItem = resolveDoc;
+
+export function resolveTargetFast(rootDir, target, { docsDir = '.', includeDeprecated = true } = {}) {
+  const norm = String(target || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const abs = assertInsideRoot(rootDir, norm);
+  if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+    const rel = path.relative(rootDir, abs).replace(/\\/g, '/');
+    return isCodeFile(abs) ? analyzeCodeFile(abs, rel) : analyzeDoc(abs, rel);
+  }
+  const { allDocs } = loadCorpus(rootDir, { dir: docsDir, scope: 'all', includeDeprecated });
+  return resolveItem(rootDir, allDocs, target);
+}
 
 function tokenize(text) {
   const lower = String(text || '').toLowerCase();

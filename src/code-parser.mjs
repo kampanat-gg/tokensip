@@ -1,7 +1,8 @@
 /**
  * tokensip — Zero-Dependency Code, SQL & JSON Skeleton Parser (code-parser.mjs)
  * Extracts L0 stubs, L1 bodyless skeletons, and L2 exact symbol slices for:
- *   JS/TS (.js/.mjs/.cjs/.ts/.tsx/.jsx), Python (.py), SQL (.sql), JSON (.json)
+ *   JS/TS (.js/.mjs/.cjs/.ts/.tsx/.jsx), Python (.py), Go (.go), Rust (.rs),
+ *   SQL (.sql), JSON (.json), YAML (.yml/.yaml), TOML (.toml)
  */
 
 import fs from 'node:fs';
@@ -10,7 +11,9 @@ import path from 'node:path';
 export const CODE_EXT_MAP = {
   '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'jsx',
   '.ts': 'ts', '.tsx': 'tsx',
-  '.py': 'py', '.sql': 'sql', '.json': 'json',
+  '.py': 'py', '.go': 'go', '.rs': 'rs',
+  '.sql': 'sql', '.json': 'json',
+  '.yml': 'yaml', '.yaml': 'yaml', '.toml': 'toml',
 };
 
 export function isCodeFile(filePath) {
@@ -271,11 +274,246 @@ export function parseJson(content) {
   }
 }
 
+function scanSimpleBraces(line, st, allowBacktickRaw = false) {
+  let i = 0;
+  let opened = false;
+  let closed = false;
+  while (i < line.length) {
+    const ch = line[i];
+    const next = line[i + 1] || '';
+    if (st.inBlock) {
+      if (ch === '*' && next === '/') { st.inBlock = false; i += 2; continue; }
+      i += 1; continue;
+    }
+    if (st.quote) {
+      if (st.quote !== '`' && ch === '\\') { i += 2; continue; }
+      if (ch === st.quote) st.quote = null;
+      i += 1; continue;
+    }
+    if (ch === '/' && next === '/') break;
+    if (ch === '/' && next === '*') { st.inBlock = true; i += 2; continue; }
+    if (ch === '"' || (allowBacktickRaw && ch === '`')) { st.quote = ch; i += 1; continue; }
+    if (ch === '{') { st.depth += 1; opened = true; }
+    else if (ch === '}') { st.depth = Math.max(0, st.depth - 1); closed = true; }
+    i += 1;
+  }
+  return { opened, closed };
+}
+
+export function parseGo(content) {
+  const lines = String(content || '').split(/\r?\n/);
+  const imports = [];
+  const symbols = [];
+  const st = { depth: 0, inBlock: false, quote: null };
+  let inImportBlock = false;
+  let active = null;
+
+  const FUNC_RE = /^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*\(/;
+  const TYPE_RE = /^type\s+([A-Za-z_]\w*)\s+(struct|interface|[^\s{]+)/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const lineNo = i + 1;
+    const trimmed = raw.trim();
+    const inCommentOrStr = st.inBlock || Boolean(st.quote);
+    const depthBefore = st.depth;
+
+    if (!inCommentOrStr && depthBefore === 0) {
+      if (inImportBlock) {
+        if (trimmed === ')') { inImportBlock = false; continue; }
+        const m = trimmed.match(/"([^"]+)"/);
+        if (m) imports.push(m[1]);
+        continue;
+      }
+      if (/^import\s*\($/.test(trimmed)) { inImportBlock = true; continue; }
+      const impSingle = trimmed.match(/^import\s+(?:[A-Za-z_.]+\s+)?"([^"]+)"/);
+      if (impSingle) { imports.push(impSingle[1]); continue; }
+
+      const fm = trimmed.match(FUNC_RE);
+      const tm = !fm ? trimmed.match(TYPE_RE) : null;
+      if (fm || tm) {
+        const name = fm ? fm[1] : tm[1];
+        const kind = fm ? 'function' : (tm[2] === 'struct' || tm[2] === 'interface' ? tm[2] : 'type');
+        const sym = {
+          name,
+          kind,
+          exported: /^[A-Z]/.test(name),
+          signature: cleanSig(raw),
+          startLine: lineNo,
+          endLine: lineNo,
+        };
+        const { opened } = scanSimpleBraces(raw, st, true);
+        if (opened && st.depth > 0) active = sym;
+        symbols.push(sym);
+        continue;
+      }
+    }
+
+    const { closed } = scanSimpleBraces(raw, st, true);
+    if (active && closed && st.depth === 0) {
+      active.endLine = lineNo;
+      active = null;
+    }
+  }
+  if (active) active.endLine = lines.length;
+  return { imports: [...new Set(imports)], symbols };
+}
+
+export function parseRust(content) {
+  const lines = String(content || '').split(/\r?\n/);
+  const imports = [];
+  const symbols = [];
+  const st = { depth: 0, inBlock: false, quote: null };
+  let active = null;
+
+  const ITEM_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|impl|mod)\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const lineNo = i + 1;
+    const trimmed = raw.trim();
+    const inCommentOrStr = st.inBlock || Boolean(st.quote);
+    const depthBefore = st.depth;
+
+    if (!inCommentOrStr && depthBefore === 0) {
+      const um = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/);
+      if (um) { imports.push(um[1].trim()); continue; }
+
+      const im = trimmed.match(ITEM_RE);
+      if (im) {
+        const kw = im[1];
+        let name = im[2];
+        if (kw === 'impl') {
+          const forM = trimmed.match(/\bfor\s+([A-Za-z_]\w*)/);
+          if (forM) name = `${name} for ${forM[1]}`;
+        }
+        const kind = kw === 'fn' ? 'function' : kw;
+        const sym = {
+          name,
+          kind,
+          exported: /^pub\b/.test(trimmed),
+          signature: cleanSig(raw),
+          startLine: lineNo,
+          endLine: lineNo,
+          waitOpen: !raw.includes('{') && !trimmed.endsWith(';'),
+        };
+        const { opened } = scanSimpleBraces(raw, st, false);
+        if (opened && st.depth > 0) {
+          sym.waitOpen = false;
+          active = sym;
+        } else if (!trimmed.endsWith(';') && sym.waitOpen) {
+          active = sym;
+        }
+        symbols.push(sym);
+        continue;
+      }
+    }
+
+    const { opened, closed } = scanSimpleBraces(raw, st, false);
+    if (active) {
+      if (active.waitOpen && opened) active.waitOpen = false;
+      if (!active.waitOpen && st.depth === 0 && (closed || trimmed.endsWith(';'))) {
+        active.endLine = lineNo;
+        active = null;
+      }
+    }
+  }
+  if (active) active.endLine = lines.length;
+  for (const s of symbols) delete s.waitOpen;
+  return { imports: [...new Set(imports)], symbols };
+}
+
+export function parseYaml(content) {
+  const lines = String(content || '').split(/\r?\n/);
+  const symbols = [];
+  let active = null;
+  const TOP_KEY_RE = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:(.*)$/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const lineNo = i + 1;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed === '---' || trimmed === '...') continue;
+    const indent = raw.match(/^\s*/)[0].length;
+    if (indent === 0) {
+      const m = raw.match(TOP_KEY_RE);
+      if (m) {
+        if (active) {
+          active.endLine = i;
+          while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
+        }
+        const name = m[1].replace(/^['"]|['"]$/g, '');
+        const rest = m[2].trim();
+        const preview = rest && rest.length <= 40 ? `: ${rest}` : ':';
+        active = { name, kind: 'key', exported: true, signature: `${name}${preview}`, startLine: lineNo, endLine: lineNo };
+        symbols.push(active);
+      }
+    }
+  }
+  if (active) {
+    active.endLine = lines.length;
+    while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
+  }
+  return { imports: [], symbols };
+}
+
+export function parseToml(content) {
+  const lines = String(content || '').split(/\r?\n/);
+  const symbols = [];
+  let active = null;
+  let seenSection = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const lineNo = i + 1;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const secM = trimmed.match(/^(\[\[?)([A-Za-z0-9_."'-]+)(\]\]?)$/);
+    if (secM) {
+      seenSection = true;
+      if (active) {
+        active.endLine = i;
+        while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
+      }
+      const name = secM[2].trim();
+      active = { name, kind: secM[1] === '[[' ? 'array-table' : 'table', exported: true, signature: `${secM[1]}${name}${secM[3]}`, startLine: lineNo, endLine: lineNo };
+      symbols.push(active);
+      continue;
+    }
+    if (!seenSection) {
+      const kv = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+      if (kv) {
+        const val = kv[2].trim().slice(0, 32);
+        symbols.push({ name: kv[1], kind: 'key', exported: true, signature: `${kv[1]} = ${val}`, startLine: lineNo, endLine: lineNo });
+      }
+    }
+  }
+  if (active) {
+    active.endLine = lines.length;
+    while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
+  }
+  return { imports: [], symbols };
+}
+
 export function analyzeCodeFile(fullPath, relPath) {
   const content = fs.readFileSync(fullPath, 'utf8');
   const lang = CODE_EXT_MAP[path.extname(relPath).toLowerCase()] || 'code';
   const linesCount = content.split(/\r?\n/).length;
-  const parsed = lang === 'py' ? parsePython(content) : lang === 'sql' ? parseSql(content) : lang === 'json' ? parseJson(content) : parseJsTs(content);
+  const parsed = lang === 'py'
+    ? parsePython(content)
+    : lang === 'go'
+      ? parseGo(content)
+      : lang === 'rs'
+        ? parseRust(content)
+        : lang === 'sql'
+          ? parseSql(content)
+          : lang === 'json'
+            ? parseJson(content)
+            : lang === 'yaml'
+              ? parseYaml(content)
+              : lang === 'toml'
+                ? parseToml(content)
+                : parseJsTs(content);
   const norm = relPath.replace(/\\/g, '/');
   return {
     kind: 'code',
@@ -297,7 +535,7 @@ export function analyzeCodeFile(fullPath, relPath) {
 export function formatCodeL0(item) {
   const exp = item.symbols.filter((s) => s.exported).map((s) => s.name);
   const names = (exp.length ? exp : item.symbols.map((s) => s.name)).slice(0, 5);
-  const label = item.lang === 'sql' ? 'defs' : item.lang === 'json' ? 'keys' : 'sym';
+  const label = item.lang === 'sql' ? 'defs' : (item.lang === 'json' || item.lang === 'yaml' || item.lang === 'toml') ? 'keys' : 'sym';
   const summary = names.length ? `${label}: ${names.join(', ')}${item.symbols.length > names.length ? '…' : ''}` : 'no top-level symbols';
   return `${item.path} | ${item.lang} | ${item.linesCount}L | ${summary}`;
 }

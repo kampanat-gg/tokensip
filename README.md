@@ -1,6 +1,6 @@
 # tokensip
 
-Sip tokens, don't gulp them. Local-first MCP server and CLI that compresses Markdown, JS/TS/JSX/TSX, Python, SQL, and JSON into 4 progressive levels (`L0`–`L3`).
+Sip tokens, don't gulp them. Local-first MCP server and CLI that compresses Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML into 4 progressive levels (`L0`–`L3`).
 
 English | [ภาษาไทย](./README.th.md) · [npm](https://www.npmjs.com/package/tokensip) · Node >= 18 · 0 dependencies · MIT
 
@@ -37,7 +37,7 @@ Restart your MCP client (Claude Code, Cursor, Antigravity, Codex). To steer agen
 | :--- | :--- | :--- | :--- |
 | `L0` | 1-line stub (path, title, status, est. tokens) | 1-line stub (path, exports/symbols, lines) | Locate relevant files first |
 | `L1` | Semantic pack or auto-summary | Bodyless skeleton (signatures, classes, tables, keys) | Understand structure without reading bodies |
-| `L2` | Exact `#heading` section + line range | Exact function, class, SQL object, or JSON dot-path | Read one specific rule or function |
+| `L2` | Exact `#heading` section or line range (`L10-L50`) | Exact function, class, SQL object, JSON dot-path, or line range | Read one specific rule or slice |
 | `L3` | Full file (lossless) | Full file (lossless) | Edit or verify exact lines |
 
 Above `80` active files, `sip_index` automatically switches to a folder rollup. Pass `dir` to zoom into a subfolder or `flat: true` (`--flat`) to list every file.
@@ -49,9 +49,9 @@ Above `80` active files, `sip_index` automatically switches to a folder rollup. 
 | Docs (10 active + 2 superseded hidden) · `L0` index | 2,692 tok | 288 tok | -89% |
 | Docs · `L1` BM25 top 2 (`sip_search`) | 2,692 tok | 99 tok | -96% |
 | Docs · `L2` single section (`sip_extract`) | 2,692 tok | 45 tok | -98% |
-| Code (`tokensip`, 11 files) · `L0` repo map | 19,878 tok | 196 tok | -99% |
-| Code (`src/engine.mjs`) · `L1` skeleton | 3,518 tok | 407 tok | -88% |
-| Code (`bm25Search`) · `L2` single function | 19,878 tok | 399 tok | -98% |
+| Code (`tokensip`, 11 files) · `L0` repo map | 24,535 tok | 195 tok | -99% |
+| Code (`src/engine.mjs`) · `L1` skeleton | 4,384 tok | 471 tok | -89% |
+| Code (`bm25Search`) · `L2` single function | 24,535 tok | 399 tok | -98% |
 | Monorepo test (200 files) · `L0` auto-rollup | — | 69 tok (5 folders) | — |
 
 MCP tool schemas add ~450 tokens total for all 5 tools. `tokensip init` costs `0` LLM tokens.
@@ -63,10 +63,13 @@ MCP tool schemas add ~450 tokens total for all 5 tools. `tokensip init` costs `0
 | Markdown | `.md` | `<!-- tokensip:pack -->` / `<!-- bk:pack -->` or auto-pack; `#heading` slice |
 | JS / TS / JSX / TSX | `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `.tsx` | String/comment-aware signatures & classes; symbol slice |
 | Python | `.py` | Docstring-safe signatures, classes & decorators; symbol slice |
+| Go | `.go` | String/comment-aware `func`, receiver methods & `type`; symbol slice |
+| Rust | `.rs` | String/comment-aware `fn`, `struct`, `enum`, `trait`, `impl`, `mod`; symbol slice |
 | SQL | `.sql` | `CREATE TABLE`, `INDEX`, `VIEW`, `FUNCTION`; object slice |
 | JSON | `.json` | Key outline (handles malformed files); dot-path slice (e.g. `scripts.test`) |
+| YAML / TOML | `.yml`, `.yaml`, `.toml` | Top-level keys & `[table]` sections with line ranges |
 
-Automatically skips `node_modules`, `dist`, `build`, `coverage`, `.git`, `.tokensip`, `.next`, `.nuxt`, lockfiles, and files over `512 KB`.
+Respects `.gitignore` and `.tokensipignore`, and skips build/vendor/venv dirs (`node_modules`, `dist`, `target`, `venv`, `vendor`, etc.), lockfiles, `*.min.*`/`*.bundle.*`, and files over `512 KB`.
 
 ## MCP Tools
 
@@ -74,17 +77,17 @@ Automatically skips `node_modules`, `dist`, `build`, `coverage`, `.git`, `.token
 | :--- | :--- | :--- |
 | `sip_index` | `dir?`, `flat?`, `scope?`, `includeDeprecated?` | `L0` stubs or auto folder rollup (`>80` files) |
 | `sip_pack` | `target` | `L1` pack or bodyless skeleton with line ranges |
-| `sip_extract` | `target`, `section?`, `level?` (`2\|3`) | `L2` section/symbol/path or `L3` full file |
-| `sip_search` | `query`, `scope?`, `top?`, `level?`, `includeDeprecated?` | Unicode/Thai-aware BM25 search (hides deprecated by default) |
+| `sip_extract` | `target`, `section?`, `level?` (`2\|3`) | `L2` section/symbol/path/`L10-L50` range or `L3` full file |
+| `sip_search` | `query`, `dir?`, `scope?`, `top?`, `level?`, `includeDeprecated?` | Unicode/Thai-aware BM25 search (hides deprecated by default) |
 | `sip_stats` | — | Local token and estimated USD savings from `.tokensip/stats.json` |
 
 ## CLI
 
 ```text
-tokensip init [--dir docs] [--no-mcp]
+tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]
 tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
 tokensip pack <path> [--dir .] [--json]
-tokensip extract <path[#section|symbol|json.path]> [--level 2|3] [--dir .]
+tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
 tokensip find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--json]
 tokensip stats [--json]
 tokensip check [--dir docs] [--ttl 180] [--strict]

@@ -6,10 +6,12 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  PACKAGE_VERSION,
   analyzeCodeFile,
   bm25Search,
   computeSummary,
   estimateTokens,
+  extractLineRange,
   formatItemL0,
   formatItemL1,
   formatItemL2,
@@ -19,12 +21,17 @@ import {
   handleToolCall,
   loadCorpus,
   loadDocs,
+  parseGo,
   parseJsTs,
   parseJson,
   parsePython,
+  parseRust,
   parseSql,
+  parseToml,
+  parseYaml,
   readStats,
   recordSavings,
+  resolveTargetFast,
   runCheck,
   runInit,
 } from '../src/index.mjs';
@@ -277,7 +284,7 @@ test('MCP STDIO server (NDJSON) serves Docs + Code + SQL across all 5 sip_* tool
 
   try {
     const init = await call(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-    assert.equal(init.result.serverInfo.version, '0.2.1');
+    assert.equal(init.result.serverInfo.version, PACKAGE_VERSION);
     const list = await call(2, 'tools/list', {});
     assert.deepEqual(list.result.tools.map((t) => t.name), ['sip_index', 'sip_pack', 'sip_extract', 'sip_search', 'sip_stats']);
 
@@ -384,6 +391,163 @@ test('root-boundary path-traversal guard blocks escaping workspace root', () => 
     const ext = handleToolCall(dir, '.', 'sip_extract', { target: '../outside.md', level: 3 });
     assert.equal(ext.isError, true);
     assert.match(ext.content[0].text, /escapes workspace root/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Go, Rust, YAML, and TOML parsers extract accurate symbols and line ranges', () => {
+  const goSrc = [
+    'package auth',
+    'import (',
+    '  "context"',
+    '  "crypto/hmac"',
+    ')',
+    '// func FakeComment() {}',
+    'type Repo struct {',
+    '  Name string',
+    '}',
+    'func (r *Repo) Save(ctx context.Context) error {',
+    '  s := "} func FakeInStr() {}"',
+    '  _ = s',
+    '  return nil',
+    '}',
+    'func helper() {}',
+  ].join('\n');
+  const goParsed = parseGo(goSrc);
+  assert.deepEqual(goParsed.imports, ['context', 'crypto/hmac']);
+  assert.deepEqual(goParsed.symbols.map((s) => `${s.kind}:${s.name}:${s.exported}:${s.startLine}-${s.endLine}`), [
+    'struct:Repo:true:7-9',
+    'function:Save:true:10-14',
+    'function:helper:false:15-15',
+  ]);
+
+  const rsSrc = [
+    'use std::collections::HashMap;',
+    'pub struct Config {',
+    '  pub host: String,',
+    '}',
+    'impl Config {',
+    '  pub fn new() -> Self { Self { host: "x".into() } }',
+    '}',
+    'pub async fn start(cfg: Config) {',
+    '  let _ = "} fn fake() {}";',
+    '  let _ = cfg;',
+    '}',
+    'fn private_helper() {}',
+  ].join('\n');
+  const rsParsed = parseRust(rsSrc);
+  assert.deepEqual(rsParsed.imports, ['std::collections::HashMap']);
+  assert.deepEqual(rsParsed.symbols.map((s) => `${s.kind}:${s.name}:${s.exported}:${s.startLine}-${s.endLine}`), [
+    'struct:Config:true:2-4',
+    'impl:Config:false:5-7',
+    'function:start:true:8-11',
+    'function:private_helper:false:12-12',
+  ]);
+
+  const yamlSrc = [
+    'name: CI',
+    'on:',
+    '  push:',
+    '    branches: [main]',
+    '',
+    'jobs:',
+    '  test:',
+    '    runs-on: ubuntu-latest',
+  ].join('\n');
+  const yamlParsed = parseYaml(yamlSrc);
+  assert.deepEqual(yamlParsed.symbols.map((s) => `${s.name}:${s.startLine}-${s.endLine}`), [
+    'name:1-1',
+    'on:2-4',
+    'jobs:6-8',
+  ]);
+
+  const tomlSrc = [
+    'title = "demo"',
+    '',
+    '[package]',
+    'name = "app"',
+    'version = "0.1.0"',
+    '',
+    '[[bin]]',
+    'name = "cli"',
+  ].join('\n');
+  const tomlParsed = parseToml(tomlSrc);
+  assert.deepEqual(tomlParsed.symbols.map((s) => `${s.kind}:${s.name}:${s.startLine}-${s.endLine}`), [
+    'key:title:1-1',
+    'table:package:3-5',
+    'array-table:bin:7-8',
+  ]);
+});
+
+test('line-range extract works on both docs and code via formatItemL2 and sip_extract', () => {
+  const dir = makeFullProject();
+  try {
+    const authRes = handleToolCall(dir, '.', 'sip_extract', { target: 'src/auth.ts', section: 'L8-L10', level: 2 });
+    assert.ok(!authRes.isError);
+    assert.match(authRes.content[0].text, /=== src\/auth\.ts \(L8-L10\) ===/);
+    assert.match(authRes.content[0].text, /export async function verifyOtp/);
+    assert.doesNotMatch(authRes.content[0].text, /formatBadge/);
+
+    const docRes = handleToolCall(dir, '.', 'sip_extract', { target: 'docs/auth.md', section: 'L6-L9', level: 2 });
+    assert.ok(!docRes.isError);
+    assert.match(docRes.content[0].text, /=== docs\/auth\.md \(L6-L9\) ===/);
+    assert.match(docRes.content[0].text, /# Auth OTP Flow/);
+
+    const item = resolveTargetFast(dir, 'src/auth.ts');
+    assert.match(extractLineRange(item, '2-3'), /\(L2-L3\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('.gitignore, .tokensipignore, and expanded skip dirs/minified bundles are excluded', () => {
+  const dir = makeFullProject();
+  try {
+    fs.mkdirSync(path.join(dir, 'target/debug'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'venv/lib'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'generated'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'target/debug/out.rs'), 'pub fn ignored() {}\n');
+    fs.writeFileSync(path.join(dir, 'venv/lib/site.py'), 'def ignored(): pass\n');
+    fs.writeFileSync(path.join(dir, 'src/app.min.js'), 'function minified(){}\n');
+    fs.writeFileSync(path.join(dir, 'generated/schema.sql'), 'CREATE TABLE gen (id int);\n');
+    fs.writeFileSync(path.join(dir, 'src/secret-notes.md'), '# Secret draft\n');
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'generated/\n');
+    fs.writeFileSync(path.join(dir, '.tokensipignore'), 'secret-notes.md\n');
+
+    const { activeDocs } = loadCorpus(dir, { dir: '.', scope: 'all' });
+    const paths = activeDocs.map((d) => d.path);
+    assert.ok(!paths.some((p) => p.startsWith('target/')));
+    assert.ok(!paths.some((p) => p.startsWith('venv/')));
+    assert.ok(!paths.some((p) => p.endsWith('.min.js')));
+    assert.ok(!paths.some((p) => p.startsWith('generated/')));
+    assert.ok(!paths.includes('src/secret-notes.md'));
+    assert.ok(paths.includes('src/auth.ts'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sip_search supports dir filter with root guard and init indexes mixed docs + code', () => {
+  const dir = makeFullProject();
+  try {
+    const pkgVersion = JSON.parse(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8')).version;
+    assert.equal(PACKAGE_VERSION, pkgVersion);
+
+    const scoped = handleToolCall(dir, '.', 'sip_search', { query: 'verifyOtp', dir: 'src', level: 0 });
+    assert.ok(!scoped.isError);
+    assert.match(scoped.content[0].text, /src\/auth\.ts/);
+    assert.doesNotMatch(scoped.content[0].text, /docs\/auth\.md/);
+
+    const escaped = handleToolCall(dir, '.', 'sip_search', { query: 'otp', dir: '../' });
+    assert.equal(escaped.isError, true);
+    assert.match(escaped.content[0].text, /escapes workspace root/i);
+
+    const initAll = runInit(dir, { dir: '.', scope: 'all', noMcp: true });
+    assert.ok(initAll.filesCount >= 5, `expected mixed docs+code >= 5, got ${initAll.filesCount}`);
+    const idxContent = fs.readFileSync(path.join(dir, '.tokensip/index.md'), 'utf8');
+    assert.match(idxContent, /src\/auth\.ts/);
+    assert.match(idxContent, /docs\/auth\.md/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
