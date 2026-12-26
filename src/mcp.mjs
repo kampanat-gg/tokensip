@@ -3,6 +3,7 @@
  * Auto-detects both NDJSON (newline-delimited JSON) and `Content-Length:` framing.
  */
 
+import path from 'node:path';
 import {
   PACKAGE_VERSION,
   assertInsideRoot,
@@ -19,6 +20,10 @@ import { formatStatsReport, readStats, recordSavings } from './stats.mjs';
 
 const SERVER_INFO = { name: 'tokensip', version: PACKAGE_VERSION };
 const DEFAULT_PROTOCOL = '2024-11-05';
+const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25']);
+const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
+const MAX_HEADER_BYTES = 8 * 1024;
+const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
 export const MCP_TOOLS = [
   {
@@ -93,62 +98,127 @@ function toolText(text, isError = false) {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
 }
 
+function sanitizeError(err, fallback = 'Operation failed') {
+  if (!err) return fallback;
+  if (err.code === 'ENOTDIR') return 'Target path is not a directory';
+  if (err.code === 'ENOENT') return 'Target path not found';
+  if (err.code === 'EACCES' || err.code === 'EPERM') return 'Permission denied';
+  const msg = String(err.message || fallback);
+  return msg.replace(/(?:[A-Za-z]:\\|\/)[^\s'"]+/g, '<path>');
+}
+
+function resolveScopedDir(rootDir, docsDir, requestedDir) {
+  const baseAbs = assertInsideRoot(rootDir, docsDir);
+  const req = (typeof requestedDir === 'string' && requestedDir.trim()) ? requestedDir.trim() : docsDir;
+  const reqAbs = assertInsideRoot(rootDir, req);
+  if (reqAbs !== baseAbs && !reqAbs.startsWith(baseAbs + path.sep)) {
+    throw new Error(`Path escapes configured directory scope: ${req}`);
+  }
+  return req;
+}
+
+function resolveEffectiveScope(defaultScope, requestedScope) {
+  const base = ['all', 'docs', 'code'].includes(defaultScope) ? defaultScope : 'all';
+  if (requestedScope === undefined) return base;
+  if (!['all', 'docs', 'code'].includes(requestedScope)) return null;
+  if (base !== 'all' && requestedScope !== base) return null;
+  return requestedScope;
+}
+
 export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope = 'all') {
-  const scope = ['all', 'docs', 'code'].includes(args.scope) ? args.scope : defaultScope;
-  const opts = { dir: docsDir, scope, includeDeprecated: Boolean(args.includeDeprecated) };
+  const safeArgs = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
+  const scope = resolveEffectiveScope(defaultScope, safeArgs.scope);
+  if (!scope) {
+    return toolText(`Invalid or disallowed scope: ${String(safeArgs.scope)}`, true);
+  }
+  const opts = { dir: docsDir, scope, includeDeprecated: Boolean(safeArgs.includeDeprecated) };
+
   if (name === 'sip_index') {
-    const requestedDir = typeof args.dir === 'string' && args.dir.trim() ? args.dir.trim() : docsDir;
+    let requestedDir;
     try {
-      assertInsideRoot(rootDir, requestedDir);
-    } catch {
-      return toolText(`Path escapes workspace root: ${requestedDir}`, true);
+      requestedDir = resolveScopedDir(rootDir, docsDir, safeArgs.dir);
+    } catch (err) {
+      return toolText(String(err.message || 'Path escapes workspace root'), true);
     }
-    const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, { ...opts, dir: requestedDir });
-    const { text } = formatIndexOutput(activeDocs, { flat: Boolean(args.flat) });
+    let corpus;
+    try {
+      corpus = loadCorpus(rootDir, { ...opts, dir: requestedDir });
+    } catch (err) {
+      return toolText(sanitizeError(err, 'Failed to index directory'), true);
+    }
+    const { activeDocs, skippedDeprecated, totalFullTok } = corpus;
+    const { text } = formatIndexOutput(activeDocs, { flat: Boolean(safeArgs.flat) });
     const body = text || `No active files found in ${requestedDir}/`;
     const note = skippedDeprecated && !opts.includeDeprecated ? `\n\n(${skippedDeprecated} deprecated/superseded doc(s) hidden)` : '';
     const out = `${body}${note}`;
     recordSavings(rootDir, { action: 'sip_index', fullTok: totalFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
+
   if (name === 'sip_pack') {
+    if (typeof safeArgs.target !== 'string' || !safeArgs.target.trim()) {
+      return toolText('Missing required argument: target', true);
+    }
     let item;
     try {
-      item = resolveTargetFast(rootDir, args.target, { docsDir, includeDeprecated: true });
-    } catch {
-      return toolText(`Path escapes workspace root: ${args.target}`, true);
+      item = resolveTargetFast(rootDir, safeArgs.target, { docsDir, scope: defaultScope, includeDeprecated: true });
+    } catch (err) {
+      const msg = String(err?.message || '');
+      return toolText(msg.includes('escapes') ? msg : sanitizeError(err, 'Failed to read target'), true);
     }
-    if (!item) return toolText(`File not found: ${args.target}`, true);
+    if (!item) return toolText(`File not found: ${safeArgs.target}`, true);
     const out = formatItemL1(item);
     recordSavings(rootDir, { action: 'sip_pack', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
+
   if (name === 'sip_extract') {
+    if (typeof safeArgs.target !== 'string' || !safeArgs.target.trim()) {
+      return toolText('Missing required argument: target', true);
+    }
+    if (safeArgs.section !== undefined && typeof safeArgs.section !== 'string') {
+      return toolText('Invalid argument: section must be a string', true);
+    }
+    if (safeArgs.level !== undefined && safeArgs.level !== 2 && safeArgs.level !== 3) {
+      return toolText('Invalid argument: level must be 2 or 3', true);
+    }
     let item;
     try {
-      item = resolveTargetFast(rootDir, args.target, { docsDir, includeDeprecated: true });
-    } catch {
-      return toolText(`Path escapes workspace root: ${args.target}`, true);
+      item = resolveTargetFast(rootDir, safeArgs.target, { docsDir, scope: defaultScope, includeDeprecated: true });
+    } catch (err) {
+      const msg = String(err?.message || '');
+      return toolText(msg.includes('escapes') ? msg : sanitizeError(err, 'Failed to read target'), true);
     }
-    if (!item) return toolText(`File not found: ${args.target}`, true);
-    const level = args.level === 3 ? 3 : 2;
-    const out = level === 3 ? item.content : formatItemL2(item, args.section || '');
+    if (!item) return toolText(`File not found: ${safeArgs.target}`, true);
+    const level = safeArgs.level === 3 ? 3 : 2;
+    const out = level === 3 ? item.content : formatItemL2(item, safeArgs.section || '');
     recordSavings(rootDir, { action: level === 3 ? 'sip_extract_l3' : 'sip_extract_l2', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
+
   if (name === 'sip_search') {
-    const requestedDir = typeof args.dir === 'string' && args.dir.trim() ? args.dir.trim() : docsDir;
-    try {
-      assertInsideRoot(rootDir, requestedDir);
-    } catch {
-      return toolText(`Path escapes workspace root: ${requestedDir}`, true);
+    if (typeof safeArgs.query !== 'string' || !safeArgs.query.trim()) {
+      return toolText('Missing required argument: query', true);
     }
-    const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, { ...opts, dir: requestedDir });
-    const top = Math.max(1, Math.min(20, Number(args.top) || 5));
-    const level = [0, 1, 2].includes(args.level) ? args.level : 1;
-    const hits = bm25Search(activeDocs, String(args.query || ''), top);
+    let requestedDir;
+    try {
+      requestedDir = resolveScopedDir(rootDir, docsDir, safeArgs.dir);
+    } catch (err) {
+      return toolText(String(err.message || 'Path escapes workspace root'), true);
+    }
+    let corpus;
+    try {
+      corpus = loadCorpus(rootDir, { ...opts, dir: requestedDir });
+    } catch (err) {
+      return toolText(sanitizeError(err, 'Failed to search directory'), true);
+    }
+    const { activeDocs, skippedDeprecated, totalFullTok } = corpus;
+    const topRaw = safeArgs.top === undefined ? 5 : Number(safeArgs.top);
+    const top = Number.isFinite(topRaw) ? Math.max(1, Math.min(20, Math.floor(topRaw))) : 5;
+    const level = [0, 1, 2].includes(safeArgs.level) ? safeArgs.level : 1;
+    const hits = bm25Search(activeDocs, safeArgs.query, top);
     if (!hits.length) {
-      const msg = `No active files matched "${args.query || ''}".`;
+      const msg = `No active files matched "${safeArgs.query}".`;
       recordSavings(rootDir, { action: 'sip_search', fullTok: totalFullTok, servedTok: estimateTokens(msg) });
       return toolText(msg);
     }
@@ -162,10 +232,32 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     recordSavings(rootDir, { action: 'sip_search', fullTok: totalFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
+
   if (name === 'sip_stats') {
     return toolText(formatStatsReport(readStats(rootDir)));
   }
+
   return toolText(`Unknown tool: ${name}`, true);
+}
+
+function parseContentLengthHeader(header) {
+  const lines = header.split('\r\n');
+  let foundLen = null;
+  for (const ln of lines) {
+    const colon = ln.indexOf(':');
+    if (colon === -1) return { ok: false };
+    const key = ln.slice(0, colon).trim().toLowerCase();
+    const val = ln.slice(colon + 1).trim();
+    if (key === 'content-length') {
+      if (!/^\d+$/.test(val)) return { ok: false };
+      const parsed = Number.parseInt(val, 10);
+      if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_FRAME_BYTES) return { ok: false };
+      if (foundLen !== null && foundLen !== parsed) return { ok: false };
+      foundLen = parsed;
+    }
+  }
+  if (foundLen === null) return { ok: false };
+  return { ok: true, length: foundLen };
 }
 
 export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope = 'all' } = {}) {
@@ -182,17 +274,32 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
     }
   };
 
+  const sendError = (id, code, message) => {
+    send({ jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } });
+  };
+
   const handleMessage = (msg) => {
-    if (!msg || typeof msg !== 'object') return;
-    const { id, method, params } = msg;
-    if (id === undefined || id === null) return; // Notification
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+      sendError(null, -32600, 'Invalid Request');
+      return;
+    }
+    const { id, jsonrpc, method, params } = msg;
+    if (id === undefined) return; // Notification
+    if (jsonrpc !== '2.0' || typeof method !== 'string') {
+      sendError(id, -32600, 'Invalid Request');
+      return;
+    }
     try {
       if (method === 'initialize') {
+        const reqVer = params && typeof params === 'object' ? params.protocolVersion : undefined;
+        const protocolVersion = (typeof reqVer === 'string' && SUPPORTED_PROTOCOLS.has(reqVer))
+          ? reqVer
+          : DEFAULT_PROTOCOL;
         send({
           jsonrpc: '2.0',
           id,
           result: {
-            protocolVersion: (params && params.protocolVersion) || DEFAULT_PROTOCOL,
+            protocolVersion,
             capabilities: { tools: {} },
             serverInfo: SERVER_INFO,
           },
@@ -202,44 +309,91 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
       } else if (method === 'tools/list') {
         send({ jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } });
       } else if (method === 'tools/call') {
-        const res = handleToolCall(rootDir, docsDir, params?.name, params?.arguments || {}, scope);
+        if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.name !== 'string' || !params.name.trim()) {
+          sendError(id, -32602, 'Invalid params: tool name required');
+          return;
+        }
+        if (params.arguments !== undefined && (!params.arguments || typeof params.arguments !== 'object' || Array.isArray(params.arguments))) {
+          sendError(id, -32602, 'Invalid params: arguments must be an object');
+          return;
+        }
+        const res = handleToolCall(rootDir, docsDir, params.name, params.arguments || {}, scope);
         send({ jsonrpc: '2.0', id, result: res });
       } else {
-        send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+        sendError(id, -32601, `Method not found: ${method}`);
       }
     } catch (err) {
-      send({ jsonrpc: '2.0', id, error: { code: -32603, message: String(err?.message || err) } });
+      sendError(id, -32603, sanitizeError(err, 'Internal error'));
     }
   };
 
   const processBuffer = () => {
     while (buffer.length > 0) {
       const preview = buffer.toString('utf8', 0, Math.min(buffer.length, 32));
-      if (/^Content-Length:/i.test(preview)) {
-        useContentLength = true;
+      if (/^(?:Content-Length|Content-Type):/i.test(preview)) {
         const headerEnd = buffer.indexOf('\r\n\r\n');
-        if (headerEnd === -1) return;
+        if (headerEnd === -1) {
+          if (buffer.length > MAX_HEADER_BYTES) {
+            buffer = Buffer.alloc(0);
+            sendError(null, -32700, 'Parse error: header too large');
+          }
+          return;
+        }
         const header = buffer.toString('utf8', 0, headerEnd);
-        const lenMatch = header.match(/Content-Length:\s*(\d+)/i);
-        if (!lenMatch) { buffer = Buffer.alloc(0); return; }
-        const len = Number.parseInt(lenMatch[1], 10);
+        const parsedHeader = parseContentLengthHeader(header);
+        if (!parsedHeader.ok) {
+          // Advance past bad header while preserving any subsequent valid frames in buffer
+          buffer = buffer.subarray(headerEnd + 4);
+          sendError(null, -32700, 'Parse error: invalid Content-Length header');
+          continue;
+        }
+        const len = parsedHeader.length;
         const total = headerEnd + 4 + len;
         if (buffer.length < total) return;
         const body = buffer.toString('utf8', headerEnd + 4, total);
         buffer = buffer.subarray(total);
-        try { handleMessage(JSON.parse(body)); } catch { /* ignore malformed frame */ }
+        if (len === 0) continue; // Do not permanently flip useContentLength on Content-Length: 0
+        useContentLength = true;
+        let msg;
+        try {
+          msg = JSON.parse(body);
+        } catch {
+          sendError(null, -32700, 'Parse error');
+          continue;
+        }
+        handleMessage(msg);
       } else {
         const nl = buffer.indexOf('\n');
-        if (nl === -1) return;
+        if (nl === -1) {
+          if (buffer.length > MAX_FRAME_BYTES) {
+            buffer = Buffer.alloc(0);
+            sendError(null, -32700, 'Parse error: line too large');
+          }
+          return;
+        }
         const line = buffer.toString('utf8', 0, nl).trim();
         buffer = buffer.subarray(nl + 1);
         if (!line) continue;
-        try { handleMessage(JSON.parse(line)); } catch { /* ignore malformed line */ }
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          sendError(null, -32700, 'Parse error');
+          continue;
+        }
+        handleMessage(msg);
       }
     }
   };
 
+  process.stdin.on('error', () => {});
+  process.stdout.on('error', () => {});
   process.stdin.on('data', (chunk) => {
+    if (buffer.length + chunk.length > MAX_BUFFER_BYTES) {
+      buffer = Buffer.alloc(0);
+      sendError(null, -32700, 'Parse error: buffer limit exceeded');
+      return;
+    }
     buffer = Buffer.concat([buffer, chunk]);
     processBuffer();
   });

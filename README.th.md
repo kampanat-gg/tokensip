@@ -49,12 +49,12 @@ npx -y tokensip init --dir .
 | Docs (10 active + ซ่อน 2 superseded) · `L0` index | 2,692 tok | 288 tok | -89% |
 | Docs · `L1` BM25 top 2 (`sip_search`) | 2,692 tok | 99 tok | -96% |
 | Docs · `L2` หัวข้อเดียว (`sip_extract`) | 2,692 tok | 45 tok | -98% |
-| Code (`tokensip`, 11 ไฟล์) · `L0` repo map | 24,535 tok | 195 tok | -99% |
-| Code (`src/engine.mjs`) · `L1` skeleton | 4,384 tok | 471 tok | -89% |
-| Code (`bm25Search`) · `L2` ฟังก์ชันเดียว | 24,535 tok | 399 tok | -98% |
+| Code (`tokensip`, 11 ไฟล์) · `L0` repo map | 39,678 tok | 195 tok | -100% |
+| Code (`src/engine.mjs`) · `L1` skeleton | 8,295 tok | 733 tok | -91% |
+| Code (`bm25Search`) · `L2` ฟังก์ชันเดียว | 39,678 tok | 427 tok | -99% |
 | Monorepo ทดสอบ (200 ไฟล์) · `L0` auto-rollup | — | 69 tok (5 โฟลเดอร์) | — |
 
-Schema ของ MCP tools ทั้ง 5 ตัวรวม ~450 tokens และ `tokensip init` ใช้ `0` LLM tokens
+Schema ของ MCP tools ทั้ง 5 ตัวรวม ~647 tokens และ `tokensip init` ใช้ `0` LLM tokens
 
 ## รูปแบบไฟล์ที่รองรับ
 
@@ -123,7 +123,7 @@ npx -y tokensip check --dir docs --ttl 180 --strict
 
 - รันบนเครื่อง 100% ไม่มี runtime dependencies ไม่ต่อเน็ต และไม่มี telemetry
 - `.tokensip/stats.json` เก็บเฉพาะตัวเลขสรุป (ไม่เก็บเนื้อหาไฟล์ คำค้น หรือข้อมูลส่วนบุคคล)
-- `sip_index`, `sip_pack` และ `sip_extract` บล็อกการออกนอก root ของโปรเจกต์
+- `sip_index`, `sip_pack`, `sip_extract` และ `sip_search` บล็อกการออกนอก root ของโปรเจกต์รวมถึง symlink escape (และบังคับขอบเขต `--dir`/`--scope` ที่กำหนดไว้)
 
 ```bash
 npm test      # รันชุดทดสอบ node --test

@@ -4,6 +4,7 @@ export {
   PACKAGE_VERSION,
   analyzeDoc,
   assertInsideRoot,
+  atomicWriteSafe,
   bm25Search,
   estimateTokens,
   extractLineRange,

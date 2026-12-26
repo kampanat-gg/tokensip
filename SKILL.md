@@ -20,10 +20,13 @@ Follow this disciplined reading workflow to cut token usage by 88–99% without 
 
 ## 3. CLI Fallback (When MCP Is Not Connected)
 If `sip_*` MCP tools are unavailable in this session, run the local CLI instead:
-- `tokensip index [--dir <folder>] [--scope all|docs|code]`
-- `tokensip find "<query>" [--top 5] [--level 0|1|2]`
-- `tokensip pack <path>`
-- `tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3]`
+- `tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]`
+- `tokensip index [--dir <folder>] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]`
+- `tokensip find "<query>" [--dir <folder>] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--include-deprecated] [--json]`
+- `tokensip pack <path> [--dir <folder>] [--json]`
+- `tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir <folder>]`
+- `tokensip stats [--json]`
+- `tokensip check [--dir docs] [--ttl 180] [--strict]`
 
 ## 4. Keep Packs & Lifecycle Clean
 - When changing a major contract, rule, or architecture spec, update its `<!-- tokensip:pack ... -->` block (keep it concise, `<= 250` tokens).

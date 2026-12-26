@@ -16,6 +16,16 @@ export const CODE_EXT_MAP = {
   '.yml': 'yaml', '.yaml': 'yaml', '.toml': 'toml',
 };
 
+const SENSITIVE_KEY_RE = /key|secret|token|pass|pwd|auth|cred|dsn/i;
+const REGEX_PREFIX_KW = new Set([
+  'return', 'throw', 'case', 'yield', 'await', 'typeof', 'void',
+  'delete', 'new', 'in', 'of', 'else', 'do',
+]);
+
+function isSensitiveKey(k) {
+  return SENSITIVE_KEY_RE.test(String(k || ''));
+}
+
 export function isCodeFile(filePath) {
   return Boolean(CODE_EXT_MAP[path.extname(String(filePath || '')).toLowerCase()]);
 }
@@ -24,12 +34,20 @@ function estTok(text) {
   return Math.max(0, Math.ceil(String(text || '').length / 4));
 }
 
-function scanJsLine(line, st) {
+function scanJsLine(line, st, isJsx = false) {
   let i = 0;
   let openDelta = 0;
   let closeDelta = 0;
   const braceEvents = [];
   let prevNonSpace = '';
+  let prevIdent = '';
+  let curIdent = '';
+  const flushIdent = () => {
+    if (curIdent) {
+      prevIdent = curIdent;
+      curIdent = '';
+    }
+  };
   while (i < line.length) {
     const ch = line[i];
     const next = line[i + 1] || '';
@@ -40,7 +58,7 @@ function scanJsLine(line, st) {
     if (st.quote) {
       if (ch === '\\') { i += 2; continue; }
       if (st.quote === '`' && ch === '$' && next === '{') {
-        st.tplStack.push(st.depth);
+        st.tplStack.push({ depth: st.depth, parenDepth: st.parenDepth });
         st.quote = null;
         st.depth += 1;
         openDelta += 1;
@@ -50,9 +68,19 @@ function scanJsLine(line, st) {
       i += 1; continue;
     }
     if (ch === '/' && next === '/') break;
-    if (ch === '/' && next === '*') { st.inBlock = true; i += 2; continue; }
-    if (ch === '\'' || ch === '"' || ch === '`') { st.quote = ch; i += 1; continue; }
-    if (ch === '/' && (!prevNonSpace || '=(,[!&|?:;{}'.includes(prevNonSpace))) {
+    if (ch === '/' && next === '*') { flushIdent(); st.inBlock = true; i += 2; continue; }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      if (isJsx && ch === '\'') {
+        const prevCh = i > 0 ? line[i - 1] : '';
+        if (/[A-Za-z]/.test(prevCh) && /[A-Za-z]/.test(next) && !REGEX_PREFIX_KW.has(curIdent || prevIdent)) {
+          i += 1; continue;
+        }
+      }
+      flushIdent();
+      st.quote = ch;
+      i += 1; continue;
+    }
+    if (ch === '/' && (!prevNonSpace || '=(,[!&|?:;{}+-~^%*/<>'.includes(prevNonSpace) || REGEX_PREFIX_KW.has(prevIdent))) {
       let j = i + 1;
       let inCls = false;
       while (j < line.length) {
@@ -62,27 +90,61 @@ function scanJsLine(line, st) {
         else if (line[j] === '/' && !inCls) break;
         j += 1;
       }
-      if (j < line.length && line[j] === '/') { i = j + 1; prevNonSpace = 'r'; continue; }
+      if (j < line.length && line[j] === '/') {
+        flushIdent();
+        i = j + 1;
+        prevNonSpace = 'r';
+        prevIdent = '';
+        continue;
+      }
     }
-    if (ch === '{') {
-      braceEvents.push({ type: 'open', depthBefore: st.depth });
+    if (/[A-Za-z0-9_$]/.test(ch)) {
+      curIdent += ch;
+      prevNonSpace = ch;
+      i += 1; continue;
+    }
+    flushIdent();
+    if (ch === '(') {
+      st.parenDepth += 1;
+    } else if (ch === ')') {
+      st.parenDepth = Math.max(0, st.parenDepth - 1);
+      if (st.parenDepth === 0) st.seenParenClose = true;
+    } else if (ch === '=' && next === '>') {
+      if (st.parenDepth === 0 && st.depth === 0) st.seenArrow = true;
+      prevNonSpace = '>';
+      prevIdent = '';
+      i += 2; continue;
+    } else if (ch === '{') {
+      braceEvents.push({
+        type: 'open',
+        depthBefore: st.depth,
+        parenDepth: st.parenDepth,
+        seenParenClose: st.seenParenClose,
+        seenArrow: st.seenArrow,
+      });
       st.depth += 1;
       openDelta += 1;
     } else if (ch === '}') {
-      if (st.tplStack.length > 0 && st.depth - 1 === st.tplStack[st.tplStack.length - 1]) {
+      const top = st.tplStack[st.tplStack.length - 1];
+      if (top && st.depth - 1 === top.depth) {
         st.tplStack.pop();
         st.depth -= 1;
+        st.parenDepth = top.parenDepth;
         closeDelta += 1;
         st.quote = '`';
         i += 1; continue;
       }
       st.depth = Math.max(0, st.depth - 1);
-      braceEvents.push({ type: 'close', depthAfter: st.depth });
+      braceEvents.push({ type: 'close', depthAfter: st.depth, parenDepth: st.parenDepth });
       closeDelta += 1;
     }
-    if (!/\s/.test(ch)) prevNonSpace = ch;
+    if (!/\s/.test(ch)) {
+      prevNonSpace = ch;
+      if (prevIdent && ch !== '.') prevIdent = '';
+    }
     i += 1;
   }
+  flushIdent();
   return { openDelta, closeDelta, braceEvents };
 }
 
@@ -90,14 +152,15 @@ function cleanSig(line) {
   return line.trim().replace(/\s*\{\s*$/, '').replace(/\s*=>\s*\{\s*$/, ' => …').replace(/;$/, '').trim();
 }
 
-export function parseJsTs(content) {
+export function parseJsTs(content, { isJsx = false } = {}) {
   const lines = String(content || '').split(/\r?\n/);
   const imports = [];
   const symbols = [];
-  const st = { depth: 0, inBlock: false, quote: null, tplStack: [] };
+  const st = { depth: 0, parenDepth: 0, seenParenClose: false, seenArrow: false, inBlock: false, quote: null, tplStack: [] };
   let active = null;
+  let inImport = false;
 
-  const DECL_RE = /^(export\s+(?:default\s+)?)?(?:(async\s+)?function\*?\s+([A-Za-z_$][\w$]*)|(abstract\s+)?class\s+([A-Za-z_$][\w$]*)|interface\s+([A-Za-z_$][\w$]*)|type\s+([A-Za-z_$][\w$]*)|const\s+enum\s+([A-Za-z_$][\w$]*)|enum\s+([A-Za-z_$][\w$]*)|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b))/;
+  const DECL_RE = /^(export\s+(?:default\s+)?)?(?:(async\s+)?function\*?(?:\s+([A-Za-z_$][\w$]*))?|(abstract\s+)?class(?:\s+([A-Za-z_$][\w$]*))?|interface\s+([A-Za-z_$][\w$]*)|type\s+([A-Za-z_$][\w$]*)|const\s+enum\s+([A-Za-z_$][\w$]*)|enum\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b))/;
 
   for (let idx = 0; idx < lines.length; idx++) {
     const raw = lines[idx];
@@ -106,43 +169,98 @@ export function parseJsTs(content) {
     const depthBefore = st.depth;
     const inCommentOrStr = st.inBlock || Boolean(st.quote);
 
-    if (!inCommentOrStr && depthBefore === 0) {
-      const impM = trimmed.match(/^(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/);
-      if (impM && /^import\b/.test(trimmed)) imports.push(impM[1]);
+    if (inImport && !inCommentOrStr) {
+      const fromM = trimmed.match(/\bfrom\s+['"]([^'"]+)['"]/);
+      if (fromM) { imports.push(fromM[1]); inImport = false; }
+      scanJsLine(raw, st, isJsx);
+      continue;
+    }
+
+    if (!inCommentOrStr && depthBefore === 0 && st.parenDepth === 0) {
+      if (/^import\b/.test(trimmed)) {
+        const impM = trimmed.match(/^import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/);
+        if (impM) imports.push(impM[1]);
+        else if (!/;\s*$/.test(trimmed)) inImport = true;
+        scanJsLine(raw, st, isJsx);
+        continue;
+      }
 
       const dm = trimmed.match(DECL_RE);
       if (dm) {
         const exported = Boolean(dm[1]);
-        const name = dm[3] || dm[5] || dm[6] || dm[7] || dm[8] || dm[9] || dm[10];
-        const kind = dm[3] ? 'function' : dm[5] ? 'class' : dm[6] ? 'interface' : dm[7] ? 'type' : (dm[8] || dm[9]) ? 'enum' : 'const';
-        const sym = { name, kind, exported, signature: cleanSig(raw), startLine: lineNo, endLine: lineNo, waitOpen: true };
-        const { braceEvents } = scanJsLine(raw, st);
-        if (kind === 'type') {
-          sym.endLine = lineNo;
-          if (!/;\s*$/.test(trimmed) && st.depth > 0) active = sym;
+        const isDefault = Boolean(dm[1] && /\bdefault\b/.test(dm[1]));
+        const isFn = /\bfunction\b/.test(trimmed.slice(0, trimmed.indexOf('(') >= 0 ? trimmed.indexOf('(') : trimmed.length));
+        const isCls = Boolean(/^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\b/.test(trimmed));
+        const name = dm[3] || dm[5] || dm[6] || dm[7] || dm[8] || dm[9] || dm[10] || (isDefault && (isFn || isCls) ? 'default' : null);
+        if (name) {
+          const kind = (dm[3] || (isDefault && isFn && !dm[10])) ? 'function'
+            : (dm[5] || (isDefault && isCls)) ? 'class'
+              : dm[6] ? 'interface'
+                : dm[7] ? 'type'
+                  : (dm[8] || dm[9]) ? 'enum'
+                    : 'const';
+          const needsParenOrArrow = (kind === 'function' || (kind === 'const' && trimmed.includes('=>') && !/=\s*(?:async\s+)?function\b/.test(trimmed)));
+          st.seenParenClose = false;
+          st.seenArrow = false;
+          const sym = { name, kind, exported, signature: cleanSig(raw), startLine: lineNo, endLine: lineNo, waitOpen: true, needsParenOrArrow };
+          const { braceEvents } = scanJsLine(raw, st, isJsx);
+
+          if (kind === 'type') {
+            sym.endLine = lineNo;
+            if (!/;\s*$/.test(trimmed) && st.depth > 0) {
+              sym.waitOpen = false;
+              active = sym;
+            }
+            symbols.push(sym);
+            continue;
+          }
+
+          const isBodyOpen = (e) => (
+            e.type === 'open'
+            && e.depthBefore === 0
+            && (e.parenDepth === 0 ? (!needsParenOrArrow || e.seenParenClose || e.seenArrow) : e.seenArrow)
+          );
+          const bodyOpenedEvent = braceEvents.find(isBodyOpen);
+          const closedAfterBody = bodyOpenedEvent && braceEvents.some((e) => e.type === 'close' && e.depthAfter === 0 && braceEvents.indexOf(e) > braceEvents.indexOf(bodyOpenedEvent));
+
+          if (bodyOpenedEvent && !closedAfterBody && st.depth > 0) {
+            sym.waitOpen = false;
+            active = sym;
+          } else if (bodyOpenedEvent && closedAfterBody && st.depth === 0) {
+            sym.endLine = lineNo;
+          } else if (!bodyOpenedEvent && /;\s*$/.test(trimmed) && st.parenDepth === 0) {
+            sym.endLine = lineNo;
+          } else if (kind === 'const' && st.parenDepth === 0 && st.depth === 0 && /=>\s*[^\s({]/.test(trimmed) && !/[+\-*/%&|^?:,(]\s*$/.test(trimmed)) {
+            // Single-expression ASI arrow function (e.g. `export const add = (a, b) => a + b`)
+            sym.endLine = lineNo;
+          } else if (!bodyOpenedEvent && (st.parenDepth > 0 || st.depth === 0)) {
+            sym.waitOpen = true;
+            active = sym;
+          }
           symbols.push(sym);
           continue;
         }
-        const closedBack = braceEvents.some((e) => e.type === 'close' && e.depthAfter === 0);
-        const opened = braceEvents.some((e) => e.type === 'open');
-        if (opened && !closedBack && st.depth > 0) {
-          sym.waitOpen = false;
-          active = sym;
-        } else if (!opened && /;\s*$/.test(trimmed)) {
-          sym.endLine = lineNo;
-        } else if (!opened && st.depth === 0) {
-          // Multi-line signature before opening brace
-          sym.waitOpen = true;
-          active = sym;
-        }
-        symbols.push(sym);
-        continue;
       }
     }
 
-    const { braceEvents } = scanJsLine(raw, st);
+    const { braceEvents } = scanJsLine(raw, st, isJsx);
     if (active) {
-      if (active.waitOpen && braceEvents.some((e) => e.type === 'open')) active.waitOpen = false;
+      if (active.waitOpen) {
+        const bodyOpen = braceEvents.find((e) => (
+          e.type === 'open'
+          && e.depthBefore === 0
+          && (e.parenDepth === 0 ? (!active.needsParenOrArrow || e.seenParenClose || e.seenArrow) : e.seenArrow)
+        ));
+        if (bodyOpen) {
+          active.waitOpen = false;
+          const closedSameLine = braceEvents.some((e) => e.type === 'close' && e.depthAfter === 0 && braceEvents.indexOf(e) > braceEvents.indexOf(bodyOpen));
+          if (closedSameLine && st.depth === 0) {
+            active.endLine = lineNo;
+            active = null;
+            continue;
+          }
+        }
+      }
       if (!active.waitOpen && st.depth === 0 && (braceEvents.some((e) => e.type === 'close') || (active.kind === 'type' && /;\s*$/.test(trimmed)))) {
         active.endLine = lineNo;
         active = null;
@@ -150,8 +268,45 @@ export function parseJsTs(content) {
     }
   }
   if (active) active.endLine = lines.length;
-  for (const s of symbols) delete s.waitOpen;
+  for (const s of symbols) { delete s.waitOpen; delete s.needsParenOrArrow; }
   return { imports: [...new Set(imports)], symbols };
+}
+
+function scanPythonTripleQuote(raw, currentTriple) {
+  let i = 0;
+  let quote = null;
+  let triple = currentTriple;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (triple) {
+      if (raw.startsWith(triple, i)) {
+        triple = null;
+        i += 3;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === '#') break;
+    if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) {
+      triple = raw.slice(i, i + 3);
+      i += 3;
+      continue;
+    }
+    if (ch === '"' || ch === '\'') {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    i += 1;
+  }
+  return triple;
 }
 
 export function parsePython(content) {
@@ -168,18 +323,16 @@ export function parsePython(content) {
     const trimmed = raw.trim();
 
     if (tripleQuote) {
-      if (raw.includes(tripleQuote)) tripleQuote = null;
+      tripleQuote = scanPythonTripleQuote(raw, tripleQuote);
       continue;
     }
-    const tqMatch = raw.match(/('''|""")/);
-    if (tqMatch) {
-      const first = tqMatch[1];
-      const count = raw.split(first).length - 1;
-      if (count % 2 === 1 && !trimmed.startsWith('#')) {
-        tripleQuote = first;
-      }
+
+    const nextTriple = scanPythonTripleQuote(raw, null);
+    if (nextTriple !== null) {
+      tripleQuote = nextTriple;
       if (!/^(?:def|async\s+def|class|@)/.test(trimmed)) continue;
     }
+
     if (!trimmed || trimmed.startsWith('#')) continue;
 
     const indent = raw.match(/^\s*/)[0].length;
@@ -189,8 +342,19 @@ export function parsePython(content) {
       active = null;
     }
     if (indent === 0) {
-      const impM = trimmed.match(/^(?:from\s+([A-Za-z0-9_.]+)\s+import|import\s+([A-Za-z0-9_.]+))/);
-      if (impM) imports.push(impM[1] || impM[2]);
+      const fromM = trimmed.match(/^from\s+([A-Za-z0-9_.]+)\s+import\b/);
+      if (fromM) {
+        imports.push(fromM[1]);
+      } else {
+        const impM = trimmed.match(/^import\s+(.+)$/);
+        if (impM) {
+          const cleanList = impM[1].split('#')[0];
+          for (const part of cleanList.split(',')) {
+            const mod = part.trim().split(/\s+as\s+/i)[0].trim();
+            if (mod) imports.push(mod);
+          }
+        }
+      }
       if (trimmed.startsWith('@')) {
         if (pendingDecStart === null) pendingDecStart = lineNo;
         continue;
@@ -219,35 +383,73 @@ export function parsePython(content) {
   return { imports: [...new Set(imports)], symbols };
 }
 
+function scanSqlLine(raw, st) {
+  let clean = '';
+  let hasSemi = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    const next = raw[i + 1] || '';
+    if (st.inBlock) {
+      if (ch === '*' && next === '/') { st.inBlock = false; i += 2; continue; }
+      i += 1; continue;
+    }
+    if (st.dollarTag) {
+      if (raw.startsWith(st.dollarTag, i)) {
+        i += st.dollarTag.length;
+        st.dollarTag = null;
+        continue;
+      }
+      i += 1; continue;
+    }
+    if (st.inQuote) {
+      if (ch === '\'') {
+        if (next === '\'') { i += 2; continue; }
+        st.inQuote = false;
+        i += 1; continue;
+      }
+      i += 1; continue;
+    }
+    if (ch === '-' && next === '-') break;
+    if (ch === '/' && next === '*') { st.inBlock = true; i += 2; continue; }
+    if (ch === '\'') { st.inQuote = true; clean += ' '; i += 1; continue; }
+    if (ch === '$') {
+      const dm = raw.slice(i).match(/^\$([A-Za-z_]\w*)?\$/);
+      if (dm) {
+        st.dollarTag = dm[0];
+        clean += ' ';
+        i += dm[0].length;
+        continue;
+      }
+    }
+    if (ch === ';') hasSemi = true;
+    clean += ch;
+    i += 1;
+  }
+  return { clean, hasSemi };
+}
+
 export function parseSql(content) {
   const lines = String(content || '').split(/\r?\n/);
   const symbols = [];
-  let inBlock = false;
+  const st = { inBlock: false, inQuote: false, dollarTag: null };
   let active = null;
-  const CREATE_RE = /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:UNIQUE\s+)?(TABLE|VIEW|INDEX|FUNCTION|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"[\]A-Za-z0-9_.]+)/i;
+  const CREATE_RE = /^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+)?(?:UNIQUE\s+)?(MATERIALIZED\s+VIEW|TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|TYPE|SCHEMA)\s+(?:IF\s+NOT\s+EXISTS\s+)?([`"[\]A-Za-z0-9_.]+)/i;
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
-    let clean = raw;
-    if (inBlock) {
-      const end = clean.indexOf('*/');
-      if (end === -1) continue;
-      clean = clean.slice(end + 2);
-      inBlock = false;
-    }
-    clean = clean.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--.*$/, '');
-    if (clean.includes('/*')) { inBlock = true; clean = clean.slice(0, clean.indexOf('/*')); }
+    const { clean, hasSemi } = scanSqlLine(raw, st);
     if (!active) {
       const m = clean.match(CREATE_RE);
       if (m) {
         const name = m[2].replace(/[`"[\]]/g, '');
-        const kind = m[1].toLowerCase();
+        const kind = m[1].replace(/\s+/g, ' ').toLowerCase();
         active = { name, kind, exported: true, signature: `CREATE ${kind.toUpperCase()} ${name}`, startLine: lineNo, endLine: lineNo };
         symbols.push(active);
-        if (clean.includes(';')) active = null;
+        if (hasSemi) active = null;
       }
-    } else if (clean.includes(';')) {
+    } else if (hasSemi) {
       active.endLine = lineNo;
       active = null;
     }
@@ -260,12 +462,16 @@ export function parseJson(content) {
   try {
     const parsed = JSON.parse(String(content || ''));
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      const kind = Array.isArray(parsed) ? `array(${parsed.length})` : typeof parsed;
+      const kind = Array.isArray(parsed) ? `array(${parsed.length})` : (parsed === null ? 'null' : typeof parsed);
       return { imports: [], symbols: [{ name: '$root', kind, exported: true, signature: `$root: ${kind}`, startLine: 1, endLine: 1 }], parsedJson: parsed };
     }
     const symbols = Object.entries(parsed).map(([k, v]) => {
-      const kind = Array.isArray(v) ? `array(${v.length})` : (v && typeof v === 'object' ? `object(${Object.keys(v).length})` : typeof v);
-      const preview = (v === null || typeof v !== 'object') ? ` = ${JSON.stringify(v).slice(0, 32)}` : '';
+      const kind = Array.isArray(v)
+        ? `array(${v.length})`
+        : (v === null ? 'null' : (typeof v === 'object' ? `object(${Object.keys(v).length})` : typeof v));
+      const preview = (v === null || typeof v !== 'object')
+        ? ((isSensitiveKey(k) && v !== null) ? ' = [REDACTED]' : ` = ${JSON.stringify(v).slice(0, 32)}`)
+        : '';
       return { name: k, kind, exported: true, signature: `${k}: ${kind}${preview}`, startLine: 1, endLine: 1 };
     });
     return { imports: [], symbols, parsedJson: parsed };
@@ -274,15 +480,52 @@ export function parseJson(content) {
   }
 }
 
-function scanSimpleBraces(line, st, allowBacktickRaw = false) {
+function skipRustCharLiteral(line, startIdx) {
+  // Handle single-char literal like 'a', '"', '}', or escaped '\n', '\'', '\x41', '\u{1F600}'
+  const i = startIdx + 1;
+  if (i >= line.length) return -1;
+  if (line[i] === '\\') {
+    if (line[i + 1] === 'u' && line[i + 2] === '{') {
+      const closeBrace = line.indexOf('}', i + 3);
+      if (closeBrace !== -1 && line[closeBrace + 1] === '\'') return closeBrace + 2;
+      return -1;
+    }
+    if (line[i + 1] === 'x') {
+      if (i + 4 < line.length && line[i + 4] === '\'') return i + 5;
+      return -1;
+    }
+    if (i + 2 < line.length && line[i + 2] === '\'') return i + 3;
+    return -1;
+  }
+  if (i + 1 < line.length && line[i] !== '\'' && line[i + 1] === '\'') return i + 2;
+  return -1;
+}
+
+function scanSimpleBraces(line, st, opts = {}) {
+  const { allowBacktickRaw = false, lang = '' } = opts;
+  const isRust = lang === 'rs';
+  const isGo = lang === 'go';
   let i = 0;
   let opened = false;
   let closed = false;
   while (i < line.length) {
     const ch = line[i];
     const next = line[i + 1] || '';
-    if (st.inBlock) {
-      if (ch === '*' && next === '/') { st.inBlock = false; i += 2; continue; }
+    if (st.blockDepth > 0) {
+      if (isRust && ch === '/' && next === '*') { st.blockDepth += 1; i += 2; continue; }
+      if (ch === '*' && next === '/') { st.blockDepth -= 1; i += 2; continue; }
+      i += 1; continue;
+    }
+    if (st.rawHashes >= 0) {
+      if (ch === '"') {
+        let hashes = 0;
+        while (hashes < st.rawHashes && line[i + 1 + hashes] === '#') hashes += 1;
+        if (hashes === st.rawHashes) {
+          i += 1 + st.rawHashes;
+          st.rawHashes = -1;
+          continue;
+        }
+      }
       i += 1; continue;
     }
     if (st.quote) {
@@ -291,9 +534,46 @@ function scanSimpleBraces(line, st, allowBacktickRaw = false) {
       i += 1; continue;
     }
     if (ch === '/' && next === '/') break;
-    if (ch === '/' && next === '*') { st.inBlock = true; i += 2; continue; }
+    if (ch === '/' && next === '*') { st.blockDepth = 1; i += 2; continue; }
+    if (isRust && (ch === 'r' || (ch === 'b' && next === 'r'))) {
+      const prev = i > 0 ? line[i - 1] : '';
+      if (!/[A-Za-z0-9_]/.test(prev)) {
+        const start = ch === 'b' ? i + 2 : i + 1;
+        let h = 0;
+        while (line[start + h] === '#') h += 1;
+        if (line[start + h] === '"') {
+          st.rawHashes = h;
+          i = start + h + 1;
+          continue;
+        }
+      }
+    }
+    if (isRust && ch === 'b' && next === '\'') {
+      const prev = i > 0 ? line[i - 1] : '';
+      if (!/[A-Za-z0-9_]/.test(prev)) {
+        const end = skipRustCharLiteral(line, i + 1);
+        if (end !== -1) { i = end; continue; }
+      }
+    }
+    if (isRust && ch === '\'') {
+      const end = skipRustCharLiteral(line, i);
+      if (end !== -1) { i = end; continue; }
+      i += 1; continue; // Rust lifetime
+    }
+    if (isGo && ch === '\'') {
+      let j = i + 1;
+      while (j < line.length) {
+        if (line[j] === '\\') { j += 2; continue; }
+        if (line[j] === '\'') { j += 1; break; }
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
     if (ch === '"' || (allowBacktickRaw && ch === '`')) { st.quote = ch; i += 1; continue; }
-    if (ch === '{') { st.depth += 1; opened = true; }
+    if (ch === '(') st.parenDepth = (st.parenDepth || 0) + 1;
+    else if (ch === ')') st.parenDepth = Math.max(0, (st.parenDepth || 0) - 1);
+    else if (ch === '{') { st.depth += 1; opened = true; }
     else if (ch === '}') { st.depth = Math.max(0, st.depth - 1); closed = true; }
     i += 1;
   }
@@ -304,21 +584,22 @@ export function parseGo(content) {
   const lines = String(content || '').split(/\r?\n/);
   const imports = [];
   const symbols = [];
-  const st = { depth: 0, inBlock: false, quote: null };
+  const st = { depth: 0, parenDepth: 0, blockDepth: 0, rawHashes: -1, quote: null };
   let inImportBlock = false;
   let active = null;
 
-  const FUNC_RE = /^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)\s*\(/;
+  const FUNC_RE = /^func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)(?:\s*\[[^\]]+\])?\s*\(/;
   const TYPE_RE = /^type\s+([A-Za-z_]\w*)\s+(struct|interface|[^\s{]+)/;
+  const VAR_RE = /^(var|const)\s+([A-Za-z_]\w*)\b/;
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
     const trimmed = raw.trim();
-    const inCommentOrStr = st.inBlock || Boolean(st.quote);
+    const inCommentOrStr = st.blockDepth > 0 || Boolean(st.quote);
     const depthBefore = st.depth;
 
-    if (!inCommentOrStr && depthBefore === 0) {
+    if (!inCommentOrStr && depthBefore === 0 && st.parenDepth === 0) {
       if (inImportBlock) {
         if (trimmed === ')') { inImportBlock = false; continue; }
         const m = trimmed.match(/"([^"]+)"/);
@@ -331,9 +612,10 @@ export function parseGo(content) {
 
       const fm = trimmed.match(FUNC_RE);
       const tm = !fm ? trimmed.match(TYPE_RE) : null;
-      if (fm || tm) {
-        const name = fm ? fm[1] : tm[1];
-        const kind = fm ? 'function' : (tm[2] === 'struct' || tm[2] === 'interface' ? tm[2] : 'type');
+      const vm = (!fm && !tm) ? trimmed.match(VAR_RE) : null;
+      if (fm || tm || vm) {
+        const name = fm ? fm[1] : (tm ? tm[1] : vm[2]);
+        const kind = fm ? 'function' : (tm ? (tm[2] === 'struct' || tm[2] === 'interface' ? tm[2] : 'type') : vm[1]);
         const sym = {
           name,
           kind,
@@ -341,21 +623,31 @@ export function parseGo(content) {
           signature: cleanSig(raw),
           startLine: lineNo,
           endLine: lineNo,
+          waitOpen: false,
         };
-        const { opened } = scanSimpleBraces(raw, st, true);
-        if (opened && st.depth > 0) active = sym;
+        const { opened } = scanSimpleBraces(raw, st, { allowBacktickRaw: true, lang: 'go' });
+        if (opened && st.depth > 0) {
+          active = sym;
+        } else if (!opened && fm && st.parenDepth > 0) {
+          sym.waitOpen = true;
+          active = sym;
+        }
         symbols.push(sym);
         continue;
       }
     }
 
-    const { closed } = scanSimpleBraces(raw, st, true);
-    if (active && closed && st.depth === 0) {
-      active.endLine = lineNo;
-      active = null;
+    const { opened, closed } = scanSimpleBraces(raw, st, { allowBacktickRaw: true, lang: 'go' });
+    if (active) {
+      if (active.waitOpen && opened && st.depth > 0) active.waitOpen = false;
+      if (!active.waitOpen && closed && st.depth === 0) {
+        active.endLine = lineNo;
+        active = null;
+      }
     }
   }
   if (active) active.endLine = lines.length;
+  for (const s of symbols) delete s.waitOpen;
   return { imports: [...new Set(imports)], symbols };
 }
 
@@ -363,21 +655,41 @@ export function parseRust(content) {
   const lines = String(content || '').split(/\r?\n/);
   const imports = [];
   const symbols = [];
-  const st = { depth: 0, inBlock: false, quote: null };
+  const st = { depth: 0, parenDepth: 0, blockDepth: 0, rawHashes: -1, quote: null };
   let active = null;
+  let inUse = false;
+  let useBuf = '';
 
-  const ITEM_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|impl|mod)\s+(?:<[^>]+>\s*)?([A-Za-z_]\w*)/;
+  const ITEM_RE = /^(?:pub(?:\([^)]*\))?\s+)?(?:const\s+(?=(?:async\s+|unsafe\s+)?fn\b))?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|impl|mod|type|const|static|macro_rules!)\s*(?:<[^>]+>\s*)?([A-Za-z_]\w*)/;
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
     const trimmed = raw.trim();
-    const inCommentOrStr = st.inBlock || Boolean(st.quote);
+    const inCommentOrStr = st.blockDepth > 0 || st.rawHashes >= 0 || Boolean(st.quote);
     const depthBefore = st.depth;
 
     if (!inCommentOrStr && depthBefore === 0) {
-      const um = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?use\s+([^;]+);/);
-      if (um) { imports.push(um[1].trim()); continue; }
+      if (inUse) {
+        useBuf += ` ${trimmed}`;
+        if (trimmed.includes(';')) {
+          const cleaned = useBuf.replace(/;[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
+          if (cleaned) imports.push(cleaned);
+          inUse = false;
+          useBuf = '';
+        }
+        continue;
+      }
+      const um = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?use\s+([\s\S]*)$/);
+      if (um) {
+        if (um[1].includes(';')) {
+          imports.push(um[1].split(';')[0].trim());
+        } else {
+          inUse = true;
+          useBuf = um[1].trim();
+        }
+        continue;
+      }
 
       const im = trimmed.match(ITEM_RE);
       if (im) {
@@ -387,7 +699,7 @@ export function parseRust(content) {
           const forM = trimmed.match(/\bfor\s+([A-Za-z_]\w*)/);
           if (forM) name = `${name} for ${forM[1]}`;
         }
-        const kind = kw === 'fn' ? 'function' : kw;
+        const kind = kw === 'fn' ? 'function' : kw === 'macro_rules!' ? 'macro' : kw;
         const sym = {
           name,
           kind,
@@ -397,10 +709,12 @@ export function parseRust(content) {
           endLine: lineNo,
           waitOpen: !raw.includes('{') && !trimmed.endsWith(';'),
         };
-        const { opened } = scanSimpleBraces(raw, st, false);
+        const { opened } = scanSimpleBraces(raw, st, { allowBacktickRaw: false, lang: 'rs' });
         if (opened && st.depth > 0) {
           sym.waitOpen = false;
           active = sym;
+        } else if (opened && st.depth === 0) {
+          sym.waitOpen = false;
         } else if (!trimmed.endsWith(';') && sym.waitOpen) {
           active = sym;
         }
@@ -409,7 +723,7 @@ export function parseRust(content) {
       }
     }
 
-    const { opened, closed } = scanSimpleBraces(raw, st, false);
+    const { opened, closed } = scanSimpleBraces(raw, st, { allowBacktickRaw: false, lang: 'rs' });
     if (active) {
       if (active.waitOpen && opened) active.waitOpen = false;
       if (!active.waitOpen && st.depth === 0 && (closed || trimmed.endsWith(';'))) {
@@ -427,13 +741,21 @@ export function parseYaml(content) {
   const lines = String(content || '').split(/\r?\n/);
   const symbols = [];
   let active = null;
-  const TOP_KEY_RE = /^([A-Za-z0-9_.-]+|"[^"]+"|'[^']+')\s*:(.*)$/;
+  const TOP_KEY_RE = /^([^\s:#"'][^\s:#]*|"[^"]+"|'[^']+')\s*:(?:\s+(.*)|\s*)$/;
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
     const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('#') || trimmed === '---' || trimmed === '...') continue;
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    if (trimmed === '---' || trimmed === '...') {
+      if (active) {
+        active.endLine = i;
+        while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
+        active = null;
+      }
+      continue;
+    }
     const indent = raw.match(/^\s*/)[0].length;
     if (indent === 0) {
       const m = raw.match(TOP_KEY_RE);
@@ -443,8 +765,10 @@ export function parseYaml(content) {
           while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
         }
         const name = m[1].replace(/^['"]|['"]$/g, '');
-        const rest = m[2].trim();
-        const preview = rest && rest.length <= 40 ? `: ${rest}` : ':';
+        const rest = (m[2] || '').trim();
+        const preview = rest
+          ? (isSensitiveKey(name) ? ': [REDACTED]' : (rest.length <= 40 ? `: ${rest}` : ':'))
+          : ':';
         active = { name, kind: 'key', exported: true, signature: `${name}${preview}`, startLine: lineNo, endLine: lineNo };
         symbols.push(active);
       }
@@ -457,34 +781,99 @@ export function parseYaml(content) {
   return { imports: [], symbols };
 }
 
+function stripTomlCommentAndTrackMl(raw, mlQuote) {
+  let out = '';
+  let i = 0;
+  let quote = null;
+  let ml = mlQuote;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ml) {
+      if (ml === '"""' && ch === '\\') { i += 2; continue; }
+      if (raw.startsWith(ml, i)) {
+        ml = null;
+        out += raw.slice(i, i + 3);
+        i += 3;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (quote) {
+      if (quote === '"' && ch === '\\') {
+        out += raw.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      out += ch;
+      if (ch === quote) quote = null;
+      i += 1;
+      continue;
+    }
+    if (raw.startsWith('"""', i) || raw.startsWith("'''", i)) {
+      ml = raw.slice(i, i + 3);
+      out += ml;
+      i += 3;
+      continue;
+    }
+    if (ch === '#') break;
+    if (ch === '"' || ch === '\'') {
+      quote = ch;
+      out += ch;
+      i += 1;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return { clean: out.trim(), mlQuote: ml };
+}
+
 export function parseToml(content) {
   const lines = String(content || '').split(/\r?\n/);
   const symbols = [];
   let active = null;
   let seenSection = false;
+  let mlQuote = null;
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     const lineNo = i + 1;
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    const secM = trimmed.match(/^(\[\[?)([A-Za-z0-9_."'-]+)(\]\]?)$/);
-    if (secM) {
+    const wasInMl = Boolean(mlQuote);
+    const { clean, mlQuote: nextMl } = stripTomlCommentAndTrackMl(raw, mlQuote);
+    mlQuote = nextMl;
+    if (wasInMl || !clean) continue;
+
+    const arrM = clean.match(/^\[\[(.+)\]\]$/);
+    const tblM = !arrM ? clean.match(/^\[([^[\]]+)\]$/) : null;
+    if (arrM || tblM) {
+      const inner = (arrM ? arrM[1] : tblM[1]).trim();
+      if (!inner) continue;
       seenSection = true;
       if (active) {
         active.endLine = i;
         while (active.endLine > active.startLine && !lines[active.endLine - 1].trim()) active.endLine -= 1;
       }
-      const name = secM[2].trim();
-      active = { name, kind: secM[1] === '[[' ? 'array-table' : 'table', exported: true, signature: `${secM[1]}${name}${secM[3]}`, startLine: lineNo, endLine: lineNo };
+      const open = arrM ? '[[' : '[';
+      const close = arrM ? ']]' : ']';
+      active = {
+        name: inner,
+        kind: arrM ? 'array-table' : 'table',
+        exported: true,
+        signature: `${open}${inner}${close}`,
+        startLine: lineNo,
+        endLine: lineNo,
+      };
       symbols.push(active);
       continue;
     }
     if (!seenSection) {
-      const kv = trimmed.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+      const kv = clean.match(/^("[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
       if (kv) {
-        const val = kv[2].trim().slice(0, 32);
-        symbols.push({ name: kv[1], kind: 'key', exported: true, signature: `${kv[1]} = ${val}`, startLine: lineNo, endLine: lineNo });
+        const key = kv[1].replace(/^['"]|['"]$/g, '');
+        const rawVal = kv[2].trim();
+        const val = isSensitiveKey(key) ? '[REDACTED]' : rawVal.slice(0, 32);
+        symbols.push({ name: key, kind: 'key', exported: true, signature: `${key} = ${val}`, startLine: lineNo, endLine: lineNo });
       }
     }
   }
@@ -513,7 +902,7 @@ export function analyzeCodeFile(fullPath, relPath) {
               ? parseYaml(content)
               : lang === 'toml'
                 ? parseToml(content)
-                : parseJsTs(content);
+                : parseJsTs(content, { isJsx: lang === 'jsx' || lang === 'tsx' });
   const norm = relPath.replace(/\\/g, '/');
   return {
     kind: 'code',
@@ -548,6 +937,9 @@ export function formatCodeL1(item) {
     for (const s of item.symbols.slice(0, 40)) {
       const range = item.lang === 'json' ? '' : ` (L${s.startLine}-L${s.endLine})`;
       lines.push(`  - ${s.signature}${range}`);
+    }
+    if (item.symbols.length > 40) {
+      lines.push(`  ... (+${item.symbols.length - 40} more)`);
     }
   } else {
     lines.push('SKELETON: (no top-level symbols detected)');

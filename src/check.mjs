@@ -6,10 +6,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEPRECATED_STATUSES, estimateTokens, loadDocs } from './engine.mjs';
+import { DEPRECATED_STATUSES, assertInsideRoot, estimateTokens, loadDocs } from './engine.mjs';
 
 const PACK_BLOAT_LIMIT = 250;
-const REF_PATH_RE = /([A-Za-z0-9_./-]+\.(?:md|mjs|js|ts|tsx|jsx|json|sql|php|rs))(?::\d+(?:-\d+)?)?/g;
+const REF_PATH_RE = /(?<![A-Za-z0-9_./-])([A-Za-z0-9_./-]+\.(?:md|mjs|cjs|js|ts|tsx|jsx|py|go|rs|sql|json|yml|yaml|toml|php))(?::\d+(?:-\d+)?)?(?![A-Za-z0-9_./-])/g;
 
 function extractPackRefs(packText) {
   const refs = [];
@@ -49,14 +49,33 @@ export function runCheck(rootDir, { dir = 'docs', ttlDays = 180, strict = false 
 
     for (const ref of extractPackRefs(doc.pack)) {
       const normRef = ref.replace(/^\.\//, '');
-      const absFromRoot = path.resolve(rootDir, normRef);
-      const absFromDoc = path.resolve(path.dirname(path.resolve(rootDir, doc.path)), normRef);
-      const targetExists = fs.existsSync(absFromRoot) || fs.existsSync(absFromDoc);
-      if (!targetExists) {
+      const docDirRel = path.posix.dirname(doc.path);
+      const fromDocRel = docDirRel === '.' ? normRef : path.posix.join(docDirRel, normRef);
+
+      let absFromRoot = null;
+      let absFromDoc = null;
+      let anyInside = false;
+      try {
+        absFromRoot = assertInsideRoot(rootDir, normRef);
+        anyInside = true;
+      } catch { /* escapes root */ }
+      try {
+        absFromDoc = assertInsideRoot(rootDir, fromDocRel);
+        anyInside = true;
+      } catch { /* escapes root */ }
+
+      if (!anyInside) {
+        errors.push(`[PACK-BROKEN-REF] ${doc.path}: pack reference escapes workspace root "${ref}".`);
+        continue;
+      }
+
+      const rootExists = Boolean(absFromRoot && fs.existsSync(absFromRoot));
+      const docExists = Boolean(absFromDoc && fs.existsSync(absFromDoc));
+      if (!rootExists && !docExists) {
         errors.push(`[PACK-BROKEN-REF] ${doc.path}: pack references missing file "${ref}".`);
         continue;
       }
-      const resolvedRel = fs.existsSync(absFromRoot)
+      const resolvedRel = rootExists
         ? path.relative(rootDir, absFromRoot).replace(/\\/g, '/')
         : path.relative(rootDir, absFromDoc).replace(/\\/g, '/');
       const targetDoc = byPath.get(resolvedRel);

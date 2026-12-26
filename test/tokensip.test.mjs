@@ -6,12 +6,16 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
+  MCP_TOOLS,
   PACKAGE_VERSION,
   analyzeCodeFile,
+  assertInsideRoot,
   bm25Search,
   computeSummary,
   estimateTokens,
   extractLineRange,
+  extractPackBlock,
+  formatCodeL1,
   formatItemL0,
   formatItemL1,
   formatItemL2,
@@ -21,6 +25,7 @@ import {
   handleToolCall,
   loadCorpus,
   loadDocs,
+  loadIgnoreMatcher,
   parseGo,
   parseJsTs,
   parseJson,
@@ -548,6 +553,562 @@ test('sip_search supports dir filter with root guard and init indexes mixed docs
     const idxContent = fs.readFileSync(path.join(dir, '.tokensip/index.md'), 'utf8');
     assert.match(idxContent, /src\/auth\.ts/);
     assert.match(idxContent, /docs\/auth\.md/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('security: symlink escape, direct filter bypass, scope containment, and symlink writes blocked', () => {
+  const dir = makeFullProject();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensip-outside-'));
+  try {
+    fs.writeFileSync(path.join(outside, 'secret.md'), '# Secret\nOUTSIDE_CANARY_TOKEN_12345\n');
+    fs.symlinkSync(path.join(outside, 'secret.md'), path.join(dir, 'docs/link.md'));
+    fs.symlinkSync(outside, path.join(dir, 'docs/linkdir'));
+
+    // Symlink escape blocked for extract, pack, index, and walkFiles
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: 'docs/link.md', level: 3 }).isError, true);
+    assert.match(handleToolCall(dir, '.', 'sip_extract', { target: 'docs/link.md', level: 3 }).content[0].text, /escapes workspace root/i);
+    assert.equal(handleToolCall(dir, '.', 'sip_index', { dir: 'docs/linkdir' }).isError, true);
+    const walked = loadCorpus(dir, { dir: 'docs', scope: 'docs' });
+    assert.ok(!walked.activeDocs.some((d) => d.path.includes('link.md')));
+    assert.throws(() => assertInsideRoot(dir, 'docs/link.md'), /escapes workspace root/i);
+
+    // Dangling symlink escaping root rejected
+    fs.symlinkSync(path.join(outside, 'nonexistent.md'), path.join(dir, 'docs/dangling.md'));
+    assert.throws(() => assertInsideRoot(dir, 'docs/dangling.md'), /escapes workspace root/i);
+
+    // Direct target bypass blocked for .env, viewer/, .gitignore, oversize (>512KB)
+    fs.writeFileSync(path.join(dir, '.env'), 'OPENAI_API_KEY=sk-canary-99999\n');
+    fs.mkdirSync(path.join(dir, 'viewer'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'viewer/secret.html'), '<h1>secret</h1>\n');
+    fs.writeFileSync(path.join(dir, 'ignored.md'), '# Ignored\nSECRET_IGNORED\n');
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.md\n');
+    fs.writeFileSync(path.join(dir, 'big.md'), '# Big\n' + 'x'.repeat(530 * 1024));
+    fs.mkdirSync(path.join(dir, 'src/viewer'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'src/viewer/index.ts'), 'export function renderViewer() { return true; }\n');
+
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: '.env', level: 3 }).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_pack', { target: '.env' }).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: 'viewer/secret.html', level: 3 }).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: 'ignored.md', level: 3 }).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: 'big.md', level: 3 }).isError, true);
+
+    // Big .md excluded from corpus, while src/viewer/index.ts IS preserved
+    const full = loadCorpus(dir, { dir: '.', scope: 'all' });
+    assert.ok(!full.activeDocs.some((d) => d.path === 'big.md'));
+    assert.ok(full.activeDocs.some((d) => d.path === 'src/viewer/index.ts'));
+
+    // node_modules base dir returns empty instead of bypassing SKIP_DIRS
+    const nm = handleToolCall(dir, '.', 'sip_index', { dir: 'node_modules' });
+    assert.ok(!nm.isError);
+    assert.doesNotMatch(nm.content[0].text, /fake-pkg/);
+
+    // Server docsDir/scope containment
+    const widenScope = handleToolCall(dir, 'docs', 'sip_index', { dir: '.', scope: 'all' }, 'docs');
+    assert.equal(widenScope.isError, true);
+    const widenDir = handleToolCall(dir, 'docs', 'sip_search', { query: 'auth', dir: 'src' }, 'docs');
+    assert.equal(widenDir.isError, true);
+
+    // Subdir-relative filenames work in resolveTargetFast when docsDir is a subdir
+    const subItem = resolveTargetFast(dir, 'thai.md', { docsDir: 'docs', scope: 'docs' });
+    assert.ok(subItem && subItem.path === 'docs/thai.md');
+    const subPack = handleToolCall(dir, 'docs', 'sip_pack', { target: 'thai.md' }, 'docs');
+    assert.ok(!subPack.isError);
+    assert.match(subPack.content[0].text, /compress<=5MB/);
+
+    // Symlink writes blocked in init.mjs and stats.mjs
+    const victim = path.join(outside, 'victim.json');
+    fs.writeFileSync(victim, '{"keep":true}\n');
+    fs.symlinkSync(victim, path.join(dir, '.mcp.json'));
+    const initSym = runInit(dir, { dir: 'docs' });
+    assert.equal(initSym.mcpUpdated, false);
+    assert.match(initSym.mcpWarning, /symlink/i);
+    assert.equal(fs.readFileSync(victim, 'utf8'), '{"keep":true}\n');
+
+    fs.mkdirSync(path.join(dir, '.tokensip'), { recursive: true });
+    const statsFile = path.join(dir, '.tokensip/stats.json');
+    if (fs.existsSync(statsFile)) fs.rmSync(statsFile);
+    const statsVictim = path.join(outside, 'stats-victim.json');
+    fs.writeFileSync(statsVictim, '{"keep":true}\n');
+    fs.symlinkSync(statsVictim, statsFile);
+    assert.throws(() => recordSavings(dir, { action: 'test', fullTok: 10, servedTok: 1 }), /symlink|escapes workspace root/i);
+    assert.equal(fs.readFileSync(statsVictim, 'utf8'), '{"keep":true}\n');
+
+    // handleToolCall(null args) does not throw
+    const nullArgs = handleToolCall(dir, '.', 'sip_stats', null);
+    assert.ok(!nullArgs.isError);
+
+    // Invalid arg validation
+    assert.equal(handleToolCall(dir, '.', 'sip_pack', {}).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_search', {}).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: 'src/auth.ts', section: 123 }).isError, true);
+    assert.equal(handleToolCall(dir, '.', 'sip_extract', { target: 'src/auth.ts', level: 99 }).isError, true);
+
+    // ENOTDIR returns sanitized error without leaking absolute host path
+    const fileAsDir = handleToolCall(dir, '.', 'sip_index', { dir: 'src/auth.ts' });
+    assert.equal(fileAsDir.isError, true);
+    assert.doesNotMatch(fileAsDir.content[0].text, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+    // Intra-root symlinks must NOT bypass corpus filters or docsDir/scope containment
+    fs.writeFileSync(path.join(dir, 'secret-ignored.md'), '# Secret Ignored\nIGNORED_INTRA_CANARY\n');
+    fs.appendFileSync(path.join(dir, '.gitignore'), 'secret-ignored.md\n');
+    fs.writeFileSync(path.join(dir, 'node_modules/fake-pkg/leak.js'), 'export const nm = "NM_CANARY";\n');
+    fs.writeFileSync(path.join(dir, 'src/secret.js'), 'export const INTERNAL_CODE_CANARY = 42;\n');
+    fs.symlinkSync(path.join(dir, '.env'), path.join(dir, 'docs/env-link.md'));
+    fs.symlinkSync(path.join(dir, 'secret-ignored.md'), path.join(dir, 'docs/ign-link.md'));
+    fs.symlinkSync(path.join(dir, 'node_modules/fake-pkg/leak.js'), path.join(dir, 'docs/nm-link.js'));
+    fs.symlinkSync(path.join(dir, 'viewer/secret.html'), path.join(dir, 'docs/v-link.md'));
+    fs.symlinkSync(path.join(dir, 'src/secret.js'), path.join(dir, 'docs/code-link.md'));
+
+    for (const target of ['docs/env-link.md', 'docs/ign-link.md', 'docs/nm-link.js', 'docs/v-link.md']) {
+      assert.equal(handleToolCall(dir, '.', 'sip_extract', { target, level: 3 }).isError, true, `${target} should be blocked`);
+      assert.equal(handleToolCall(dir, '.', 'sip_pack', { target }).isError, true, `${target} pack should be blocked`);
+    }
+    assert.equal(handleToolCall(dir, 'docs', 'sip_extract', { target: 'code-link.md', level: 3 }, 'docs').isError, true);
+    const intraCorpus = loadCorpus(dir, { dir: 'docs', scope: 'docs' });
+    const intraPaths = intraCorpus.activeDocs.map((d) => d.path);
+    for (const p of ['docs/env-link.md', 'docs/ign-link.md', 'docs/nm-link.js', 'docs/v-link.md', 'docs/code-link.md']) {
+      assert.ok(!intraPaths.includes(p), `loadCorpus must skip intra-root bypass symlink ${p}`);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('security: .gitignore linear glob matcher prevents ReDoS and handles **/, !, classes, nested files', () => {
+  const dir = makeFullProject();
+  try {
+    fs.writeFileSync(path.join(dir, '.gitignore'), [
+      '**/secret.txt',
+      'a/**/b.md',
+      '*.log',
+      '!important.log',
+      'foo[0-9].js',
+      'exact\\*.txt',
+      'a*a*a*a*a*a*a*a*a*a*a*a*b',
+      '**a**a**a**a**a**a**a**a**a**ab',
+    ].join('\n'));
+    fs.mkdirSync(path.join(dir, 'sub'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'sub/.gitignore'), 'local-ignore.md\n');
+
+    const isIgnored = loadIgnoreMatcher(dir);
+    assert.equal(isIgnored('secret.txt', false), true);
+    assert.equal(isIgnored('dir/secret.txt', false), true);
+    assert.equal(isIgnored('xsecret.txt', false), false);
+    assert.equal(isIgnored('a/b.md', false), true);
+    assert.equal(isIgnored('a/x/y/b.md', false), true);
+    assert.equal(isIgnored('a/xb.md', false), false);
+    assert.equal(isIgnored('app.log', false), true);
+    assert.equal(isIgnored('important.log', false), false);
+    assert.equal(isIgnored('foo1.js', false), true);
+    assert.equal(isIgnored('foo[0-9].js', false), false);
+    assert.equal(isIgnored('exact*.txt', false), true);
+    assert.equal(isIgnored('exact1.txt', false), false);
+    assert.equal(isIgnored('sub/local-ignore.md', false), true);
+    assert.equal(isIgnored('local-ignore.md', false), false);
+
+    // Must complete almost instantaneously (no ReDoS)
+    const t0 = Date.now();
+    assert.equal(isIgnored('a'.repeat(40) + 'x', false), false);
+    assert.ok(Date.now() - t0 < 50, 'glob matcher must be linear time');
+
+    // extractPackBlock stays linear on adversarial repeated comments
+    const t1 = Date.now();
+    assert.equal(extractPackBlock('\n<!-- tokensip:pack '.repeat(2500)), '');
+    assert.ok(Date.now() - t1 < 100, 'extractPackBlock must be linear time');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('security: sensitive keys redacted in JSON/YAML/TOML L1 skeletons while non-secrets stay visible', () => {
+  const jsonParsed = parseJson(JSON.stringify({ name: 'demo', version: '1.0.0', nullKey: null, apiKey: 'sk-live-secret-123456', dbPassword: 'pw' }));
+  const byName = Object.fromEntries(jsonParsed.symbols.map((s) => [s.name, s]));
+  assert.equal(byName.nullKey.kind, 'null');
+  assert.match(byName.name.signature, /"demo"/);
+  assert.match(byName.apiKey.signature, /\[REDACTED\]/);
+  assert.doesNotMatch(byName.apiKey.signature, /sk-live-secret/);
+  assert.match(byName.dbPassword.signature, /\[REDACTED\]/);
+
+  const yamlParsed = parseYaml('name: myapp\ndb_password: super-secret-yaml-pass\napi_token: tok-999\n');
+  const yByName = Object.fromEntries(yamlParsed.symbols.map((s) => [s.name, s]));
+  assert.match(yByName.name.signature, /myapp/);
+  assert.match(yByName.db_password.signature, /\[REDACTED\]/);
+  assert.doesNotMatch(yByName.db_password.signature, /super-secret/);
+  assert.match(yByName.api_token.signature, /\[REDACTED\]/);
+
+  const tomlParsed = parseToml('title = "demo"\nsecret_key = "toml-secret-value-1234"\n');
+  const tByName = Object.fromEntries(tomlParsed.symbols.map((s) => [s.name, s]));
+  assert.match(tByName.title.signature, /"demo"/);
+  assert.match(tByName.secret_key.signature, /\[REDACTED\]/);
+  assert.doesNotMatch(tByName.secret_key.signature, /toml-secret-value/);
+});
+
+test('parsers: JS/TS regex, JSX apostrophes, generics, multi-line params, type, arrows, imports', () => {
+  const jsSrc = [
+    'import {',
+    '  alpha,',
+    '  beta,',
+    '} from "./mod";',
+    '',
+    'export function regexFn(s: string) {',
+    "  return /'/g;",
+    '}',
+    'export function nextFn() {',
+    '  return 1;',
+    '}',
+    'export function genericFn<T extends { id: string }>(x: T): T {',
+    '  return x;',
+    '}',
+    'export function greet(opts = { name: "world" }) {',
+    '  return opts.name;',
+    '}',
+    'export function multiLineFn(',
+    '  a: { x: number },',
+    '  b: string,',
+    ') {',
+    '  return a.x;',
+    '}',
+    'export type Obj = {',
+    '  a: string;',
+    '}',
+    'export const add = (a: number, b: number) => a + b',
+    'const cfg = {',
+    '  x: 1,',
+    '};',
+    'export const id = <T,>(x: T): T => x;',
+    'export const wrapObj = () => ({',
+    '  ok: true,',
+    '});',
+  ].join('\n');
+  const parsed = parseJsTs(jsSrc);
+  assert.deepEqual(parsed.imports, ['./mod']);
+  const byName = Object.fromEntries(parsed.symbols.map((s) => [s.name, s]));
+  assert.equal(byName.regexFn.startLine, 6);
+  assert.equal(byName.regexFn.endLine, 8);
+  assert.equal(byName.nextFn.startLine, 9);
+  assert.equal(byName.nextFn.endLine, 11);
+  assert.equal(byName.genericFn.startLine, 12);
+  assert.equal(byName.genericFn.endLine, 14);
+  assert.equal(byName.greet.startLine, 15);
+  assert.equal(byName.greet.endLine, 17);
+  assert.equal(byName.multiLineFn.startLine, 18);
+  assert.equal(byName.multiLineFn.endLine, 23);
+  assert.equal(byName.Obj.startLine, 24);
+  assert.equal(byName.Obj.endLine, 26);
+  assert.equal(byName.add.startLine, 27);
+  assert.equal(byName.add.endLine, 27);
+  assert.ok(byName.id);
+  assert.equal(byName.wrapObj.startLine, 32);
+  assert.equal(byName.wrapObj.endLine, 34);
+
+  const tsxSrc = [
+    'export function Page() {',
+    "  return <p>It's a test and we don't break</p>;",
+    '}',
+    'export function AfterPage() {',
+    '  return 42;',
+    '}',
+  ].join('\n');
+  const tsxParsed = parseJsTs(tsxSrc, { isJsx: true });
+  assert.deepEqual(tsxParsed.symbols.map((s) => `${s.name}:${s.startLine}-${s.endLine}`), [
+    'Page:1-3',
+    'AfterPage:4-6',
+  ]);
+});
+
+test('parsers: Rust char/raw-strings/nested-comments/impl<T>/const fn and Go runes/generics/multiline', () => {
+  const rsSrc = [
+    'use std::{',
+    '  fmt,',
+    '  io,',
+    '};',
+    '/* outer /* inner */ pub fn fake_nested() {} */',
+    'pub fn is_quote(c: char) -> bool {',
+    '  c == \'"\' || c == \'}\' || c == b\'"\' as char',
+    '}',
+    'pub fn raw_q() -> &\'static str {',
+    '  r#"foo "bar"#',
+    '}',
+    'pub(crate) const fn const_add(a: i32, b: i32) -> i32 {',
+    '  a + b',
+    '}',
+    'impl<T: fmt::Display> fmt::Display for Wrapper<T> {',
+    '  fn fmt(&self, f: &mut fmt::Formatter<\'_>) -> fmt::Result { Ok(()) }',
+    '}',
+    'pub fn real_after() {}',
+  ].join('\n');
+  const rsParsed = parseRust(rsSrc);
+  assert.deepEqual(rsParsed.imports, ['std::{ fmt, io, }']);
+  const names = rsParsed.symbols.map((s) => s.name);
+  assert.ok(!names.includes('fake_nested'));
+  assert.ok(names.includes('is_quote'));
+  assert.ok(names.includes('raw_q'));
+  assert.ok(names.includes('const_add'));
+  assert.ok(names.includes('real_after'));
+  assert.ok(rsParsed.symbols.some((s) => s.kind === 'impl' && s.name.includes('Wrapper')));
+  const isQ = rsParsed.symbols.find((s) => s.name === 'is_quote');
+  assert.equal(isQ.startLine, 6);
+  assert.equal(isQ.endLine, 8);
+  const rawQ = rsParsed.symbols.find((s) => s.name === 'raw_q');
+  assert.equal(rawQ.startLine, 9);
+  assert.equal(rawQ.endLine, 11);
+
+  const goSrc = [
+    'package main',
+    'func IsQuote(r rune) bool {',
+    '  return r == \'"\' || r == \'}\'',
+    '}',
+    'func Generic[T any](x T) T {',
+    '  return x',
+    '}',
+    'func Multi(',
+    '  a int,',
+    '  b string,',
+    ') error {',
+    '  return nil',
+    '}',
+    'func After() {}',
+  ].join('\n');
+  const goParsed = parseGo(goSrc);
+  assert.deepEqual(goParsed.symbols.map((s) => `${s.name}:${s.startLine}-${s.endLine}`), [
+    'IsQuote:2-4',
+    'Generic:5-7',
+    'Multi:8-13',
+    'After:14-14',
+  ]);
+});
+
+test('parsers: SQL dollar-quotes/quoted semi/--, Python triple-quotes, YAML Unicode, TOML comments/ml', () => {
+  const sqlSrc = [
+    'CREATE FUNCTION calc_tax(amount numeric) RETURNS numeric AS $$',
+    'DECLARE',
+    '  rate numeric := 0.07;',
+    'BEGIN',
+    '  RETURN amount * rate;',
+    'END;',
+    '$$ LANGUAGE plpgsql;',
+    'CREATE TABLE t2 (',
+    "  u TEXT DEFAULT 'http://example.com -- not a comment',",
+    "  s TEXT DEFAULT ';'",
+    ');',
+    'CREATE MATERIALIZED VIEW mv_stats AS SELECT 1;',
+    "INSERT INTO t2 VALUES ('",
+    'CREATE TABLE fake_in_str (id int);',
+    "', ';');",
+  ].join('\n');
+  const sqlParsed = parseSql(sqlSrc);
+  assert.deepEqual(sqlParsed.symbols.map((s) => `${s.kind}:${s.name}:${s.startLine}-${s.endLine}`), [
+    'function:calc_tax:1-7',
+    'table:t2:8-11',
+    'materialized view:mv_stats:12-12',
+  ]);
+
+  const pySrc = [
+    'import os, sys',
+    '"""doc"""  # comment with """',
+    's = "hello \\"\\"\\" world"',
+    'def real_fn():',
+    '    return 1',
+  ].join('\n');
+  const pyParsed = parsePython(pySrc);
+  assert.deepEqual(pyParsed.imports, ['os', 'sys']);
+  assert.deepEqual(pyParsed.symbols.map((s) => s.name), ['real_fn']);
+
+  const yamlSrc = [
+    'a: 1',
+    '---',
+    'env:dev: true',
+    'คีย์ไทย: ค่าไทย',
+  ].join('\n');
+  const yamlParsed = parseYaml(yamlSrc);
+  assert.deepEqual(yamlParsed.symbols.map((s) => `${s.name}:${s.startLine}-${s.endLine}`), [
+    'a:1-1',
+    'คีย์ไทย:4-4',
+  ]);
+
+  const tomlSrc = [
+    '"a.b" = 1',
+    'desc = """',
+    '[not_a_table]',
+    '"""',
+    '[dependencies] # inline comment',
+    'serde = "1.0"',
+    '[[bin]] # another comment',
+    'name = "app"',
+    '[bad]]',
+    '[[also_bad]',
+  ].join('\n');
+  const tomlParsed = parseToml(tomlSrc);
+  assert.deepEqual(tomlParsed.symbols.map((s) => `${s.kind}:${s.name}`), [
+    'key:a.b',
+    'key:desc',
+    'table:dependencies',
+    'array-table:bin',
+  ]);
+});
+
+test('extractLineRange prioritizes exact headings/JSON keys and rejects line <= 0 or inverted', () => {
+  const dir = makeFullProject();
+  try {
+    const mdPath = path.join(dir, 'docs/nums.md');
+    fs.writeFileSync(mdPath, '# Guide\n## 2026\nYear section.\n## 2\nTwo section.\n## L2\nLiteral L2 section.\n');
+    const mdRes = handleToolCall(dir, '.', 'sip_extract', { target: 'docs/nums.md', section: '2026', level: 2 });
+    assert.match(mdRes.content[0].text, /Year section\./);
+    const mdL2 = handleToolCall(dir, '.', 'sip_extract', { target: 'docs/nums.md', section: 'L2', level: 2 });
+    assert.match(mdL2.content[0].text, /Literal L2 section\./);
+
+    const jPath = path.join(dir, 'nums.json');
+    fs.writeFileSync(jPath, JSON.stringify({ '2026': { year: true } }, null, 2));
+    const jRes = handleToolCall(dir, '.', 'sip_extract', { target: 'nums.json', section: '2026', level: 2 });
+    assert.match(jRes.content[0].text, /"year": true/);
+
+    const item = resolveTargetFast(dir, 'src/auth.ts');
+    assert.equal(extractLineRange(item, '0'), null);
+    assert.equal(extractLineRange(item, 'L3-L1'), null);
+
+    // formatCodeL1 shows truncation notice when > 40 symbols
+    const many = {
+      path: 'many.ts', lang: 'ts', linesCount: 50, estFullTok: 100, imports: [],
+      symbols: Array.from({ length: 45 }, (_, i) => ({ name: `f${i}`, signature: `export function f${i}()`, startLine: i + 1, endLine: i + 1 })),
+    };
+    assert.match(formatCodeL1(many), /\.\.\. \(\+5 more\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('bm25Search NaN/0 guard, ID word boundary, check.mjs extensions & root guard, stats delta, init array mcpServers', () => {
+  const dir = makeFullProject();
+  try {
+    fs.writeFileSync(path.join(dir, 'docs/a.md'), '# A\nBE-01 feature\n');
+    fs.writeFileSync(path.join(dir, 'docs/b.md'), '# B\nBE-02 feature\n');
+    const corpus = loadCorpus(dir, { dir: 'docs', scope: 'docs' });
+    assert.deepEqual(bm25Search(corpus.activeDocs, 'BE-01', NaN), []);
+    assert.deepEqual(bm25Search(corpus.activeDocs, 'BE-01', 0), []);
+    assert.deepEqual(bm25Search(corpus.activeDocs, 'maybe-99', 5), []);
+    // ID regex \b prevents 'maybe-88' from emitting fake ID token 'be-88'
+    const idHits = bm25Search([
+      { kind: 'doc', path: 'docs/fake.md', id: 'fake', title: 'Fake', content: 'prefix maybe-88', h2s: [], pack: '', ids: [] },
+      { kind: 'doc', path: 'docs/real.md', id: 'real', title: 'Real', content: 'prefix BE-88', h2s: [], pack: '', ids: ['BE-88'] },
+    ], 'BE-88', 2);
+    assert.equal(idHits[0].doc.path, 'docs/real.md');
+    assert.ok(idHits.length === 1 || idHits[0].score > idHits[1].score);
+
+    // check.mjs catches broken .py/.go/.cjs/.yml/.yaml/.toml refs and blocks root-escape refs
+    fs.writeFileSync(path.join(dir, 'docs/refs.md'), '---\nstatus: active\n---\n# Refs\n<!-- tokensip:pack\nSRC: src/missing.py src/missing.go src/missing.cjs config/missing.yml config/missing.yaml config/missing.toml ../../outside/secret.md\n-->\n');
+    const chk = runCheck(dir, { dir: 'docs' });
+    assert.equal(chk.ok, false);
+    for (const ext of ['.py', '.go', '.cjs', '.yml', '.yaml', '.toml', 'escapes workspace root']) {
+      assert.ok(chk.errors.some((e) => e.includes(ext)), `missing error for ${ext}: ${JSON.stringify(chk.errors)}`);
+    }
+
+    // stats.mjs keeps savedTok === fullTok - servedTok exact
+    recordSavings(dir, { action: 'a', fullTok: 100, servedTok: 140 });
+    recordSavings(dir, { action: 'b', fullTok: 1000, servedTok: 100 });
+    const st = computeSummary(readStats(dir));
+    assert.equal(st.savedTok, st.fullTok - st.servedTok);
+
+    // init.mjs warns and leaves .mcp.json untouched when mcpServers is an array
+    const arrMcp = JSON.stringify({ mcpServers: [], other: 1 }, null, 2);
+    fs.writeFileSync(path.join(dir, '.mcp.json'), arrMcp);
+    const res = runInit(dir, { dir: 'docs' });
+    assert.equal(res.mcpUpdated, false);
+    assert.match(res.mcpWarning, /mcpServers/i);
+    assert.equal(fs.readFileSync(path.join(dir, '.mcp.json'), 'utf8'), arrMcp);
+
+    // Verify tool schema estimate sanity
+    assert.ok(estimateTokens(JSON.stringify(MCP_TOOLS)) > 500);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MCP STDIO framing recovers from bad Content-Length, handles Content-Type, Content-Length:0, and JSON-RPC errors', async () => {
+  const dir = makeFullProject();
+  const child = spawn(process.execPath, [BIN_PATH, 'mcp', '--root', dir, '--dir', '.'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const received = [];
+  let rawOut = '';
+  child.stdout.on('data', (chunk) => {
+    rawOut += chunk.toString('utf8');
+    let nl;
+    while ((nl = rawOut.indexOf('\n')) !== -1) {
+      const line = rawOut.slice(0, nl).trim();
+      rawOut = rawOut.slice(nl + 1);
+      if (line) received.push(JSON.parse(line));
+    }
+  });
+  const waitCount = (n, timeoutMs = 2000) => new Promise((resolve, reject) => {
+    const start = Date.now();
+    const tick = () => {
+      if (received.length >= n) return resolve();
+      if (Date.now() - start > timeoutMs) return reject(new Error(`Timed out waiting for ${n} messages, got ${received.length}: ${JSON.stringify(received)}`));
+      setTimeout(tick, 10);
+    };
+    tick();
+  });
+  try {
+    // 1. Content-Length: 0 must NOT flip NDJSON session into Content-Length framing
+    child.stdin.write('Content-Length: 0\r\n\r\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n');
+    await waitCount(1);
+    assert.equal(received[0].id, 1);
+
+    // 2. Bad Content-Length followed by valid NDJSON ping in same chunk must NOT drop trailing ping
+    child.stdin.write('Content-Length: abc\r\n\r\n{"jsonrpc":"2.0","id":2,"method":"ping"}\n');
+    await waitCount(3);
+    assert.equal(received[1].error.code, -32700);
+    assert.equal(received[2].id, 2);
+
+    // 3. Malformed NDJSON line returns -32700
+    child.stdin.write('{bad-json\n');
+    await waitCount(4);
+    assert.equal(received[3].error.code, -32700);
+
+    // 4. Missing params.name in tools/call returns -32602
+    child.stdin.write('{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{}}\n');
+    await waitCount(5);
+    assert.equal(received[4].id, 4);
+    assert.equal(received[4].error.code, -32602);
+  } finally {
+    child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CLI exits 1 cleanly without stack traces on traversal, ENOTDIR, and invalid --scope', async () => {
+  const dir = makeFullProject();
+  const runCli = (args) => new Promise((resolve) => {
+    const child = spawn(process.execPath, [BIN_PATH, ...args], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => { stdout += c.toString('utf8'); });
+    child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+  try {
+    for (const args of [
+      ['init', '--dir', '../../etc', '--no-mcp'],
+      ['index', '--dir', '../../etc'],
+      ['find', 'foo', '--dir', '../../etc'],
+      ['check', '--dir', '../../etc'],
+      ['index', '--dir', 'src/auth.ts'],
+      ['find', 'verifyOtp', '--dir', 'src/auth.ts'],
+      ['index', '--scope', 'bogus'],
+    ]) {
+      const r = await runCli(args);
+      assert.equal(r.code, 1, `expected exit 1 for ${args.join(' ')}, got ${r.code}: ${r.stderr}`);
+      assert.doesNotMatch(r.stderr, /\bat\s+\S+\s+\(/, `unexpected stack trace for ${args.join(' ')}: ${r.stderr}`);
+    }
+    // stats --json includes summary fields
+    await runCli(['index', '--dir', 'docs']);
+    const stRes = await runCli(['stats', '--json']);
+    assert.equal(stRes.code, 0);
+    const parsed = JSON.parse(stRes.stdout);
+    assert.equal(typeof parsed.savingsPct, 'number');
+    assert.equal(typeof parsed.usdStandard, 'number');
+    assert.equal(typeof parsed.usdHeavy, 'number');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

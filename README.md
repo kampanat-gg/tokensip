@@ -49,12 +49,12 @@ Above `80` active files, `sip_index` automatically switches to a folder rollup. 
 | Docs (10 active + 2 superseded hidden) · `L0` index | 2,692 tok | 288 tok | -89% |
 | Docs · `L1` BM25 top 2 (`sip_search`) | 2,692 tok | 99 tok | -96% |
 | Docs · `L2` single section (`sip_extract`) | 2,692 tok | 45 tok | -98% |
-| Code (`tokensip`, 11 files) · `L0` repo map | 24,535 tok | 195 tok | -99% |
-| Code (`src/engine.mjs`) · `L1` skeleton | 4,384 tok | 471 tok | -89% |
-| Code (`bm25Search`) · `L2` single function | 24,535 tok | 399 tok | -98% |
+| Code (`tokensip`, 11 files) · `L0` repo map | 39,678 tok | 195 tok | -100% |
+| Code (`src/engine.mjs`) · `L1` skeleton | 8,295 tok | 733 tok | -91% |
+| Code (`bm25Search`) · `L2` single function | 39,678 tok | 427 tok | -99% |
 | Monorepo test (200 files) · `L0` auto-rollup | — | 69 tok (5 folders) | — |
 
-MCP tool schemas add ~450 tokens total for all 5 tools. `tokensip init` costs `0` LLM tokens.
+MCP tool schemas add ~647 tokens total for all 5 tools. `tokensip init` costs `0` LLM tokens.
 
 ## Supported Formats
 
@@ -123,7 +123,7 @@ Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` 
 
 - Runs 100% locally with zero runtime dependencies, zero network calls, and zero telemetry.
 - `.tokensip/stats.json` stores numeric counters only (no file contents, queries, or PII).
-- `sip_index`, `sip_pack`, and `sip_extract` block path traversal outside the workspace root.
+- `sip_index`, `sip_pack`, `sip_extract`, and `sip_search` block path traversal and symlink escapes outside the workspace root (and enforce configured `--dir`/`--scope` containment).
 
 ```bash
 npm test      # run node --test suite
