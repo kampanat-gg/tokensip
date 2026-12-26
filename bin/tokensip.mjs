@@ -9,6 +9,7 @@ import {
   bm25Search,
   estimateTokens,
   formatCheckReport,
+  formatIndexOutput,
   formatItemL0,
   formatItemL1,
   formatItemL2,
@@ -22,7 +23,7 @@ import {
   startMcpServer,
 } from '../src/index.mjs';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const argv = process.argv.slice(2);
 const cmd = argv[0] || '--help';
 const rest = argv.slice(1);
@@ -65,7 +66,7 @@ function printHelp() {
 
 Usage:
   tokensip init [--dir docs] [--no-mcp]
-  tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--include-deprecated] [--json]
+  tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
   tokensip pack <path> [--dir .] [--json]
   tokensip extract <path[#section|symbol|json.path]> [--level 2|3] [--dir .]
   tokensip find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--json]
@@ -87,10 +88,13 @@ if (cmd === '--help' || cmd === '-h' || cmd === 'help') {
 } else if (cmd === 'index') {
   const level = Number.parseInt(getOpt('--level', '0'), 10) === 1 ? 1 : 0;
   const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(ROOT, { dir: DIR, scope: SCOPE, includeDeprecated: INCLUDE_DEPRECATED });
-  const text = activeDocs.map((d) => (level === 1 ? formatItemL1(d) : formatItemL0(d))).join(level === 1 ? '\n\n' : '\n');
+  const rolled = level === 0 ? formatIndexOutput(activeDocs, { flat: hasFlag('--flat') }) : null;
+  const text = level === 1
+    ? activeDocs.map(formatItemL1).join('\n\n')
+    : rolled.text;
   recordSavings(ROOT, { action: `index_l${level}`, fullTok: totalFullTok, servedTok: estimateTokens(text) });
   if (AS_JSON) {
-    console.log(JSON.stringify({ level, scope: SCOPE, count: activeDocs.length, skippedDeprecated, totalFullTok, items: activeDocs.map((d) => ({ kind: d.kind, id: d.id, path: d.path, status: d.status, output: level === 1 ? formatItemL1(d) : formatItemL0(d) })) }, null, 2));
+    console.log(JSON.stringify({ level, scope: SCOPE, rolledUp: Boolean(rolled?.rolledUp), count: activeDocs.length, skippedDeprecated, totalFullTok, text }, null, 2));
   } else {
     console.log(text || `No active files found in ${DIR}/`);
     if (skippedDeprecated && !INCLUDE_DEPRECATED) console.log(`\n(${skippedDeprecated} deprecated/superseded doc(s) hidden)`);

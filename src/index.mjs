@@ -1,9 +1,13 @@
 export {
+  DEFAULT_ROLLUP_THRESHOLD,
   DEPRECATED_STATUSES,
   analyzeDoc,
+  assertInsideRoot,
   bm25Search,
   estimateTokens,
   extractPackBlock,
+  formatDirectoryRollup,
+  formatIndexOutput,
   formatItemL0,
   formatItemL1,
   formatItemL2,

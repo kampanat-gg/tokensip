@@ -17,9 +17,19 @@ import {
 } from './code-parser.mjs';
 
 export const DEPRECATED_STATUSES = new Set(['deprecated', 'superseded', 'archived']);
+export const DEFAULT_ROLLUP_THRESHOLD = 80;
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage', '.git', '.tokensip', '.next', '.nuxt']);
 const SKIP_FILES = new Set(['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb']);
 const MAX_CORPUS_BYTES = 512 * 1024;
+
+export function assertInsideRoot(rootDir, candidatePath) {
+  const rootAbs = path.resolve(rootDir);
+  const targetAbs = path.resolve(rootAbs, String(candidatePath || '.'));
+  if (targetAbs !== rootAbs && !targetAbs.startsWith(rootAbs + path.sep)) {
+    throw new Error(`Path escapes workspace root: ${candidatePath}`);
+  }
+  return targetAbs;
+}
 const DOMAIN_ID_RE = /\b(?:BR|AC|AT|REQ|ADR|RFC|FE|BE|DB|SEC|QA|OPS|SP)-[A-Z0-9-]+\b/g;
 const DIAGRAM_TYPE_RE = /^\s*(flowchart|graph|sequenceDiagram|erDiagram|stateDiagram-v2|stateDiagram|classDiagram|xychart-beta)\b/i;
 
@@ -170,7 +180,7 @@ export function loadDocs(rootDir, { dir = 'docs', includeDeprecated = false, inc
 }
 
 export function loadCorpus(rootDir, { dir = '.', scope = 'all', includeDeprecated = false, includeTemplates = false } = {}) {
-  const base = path.resolve(rootDir, dir);
+  const base = assertInsideRoot(rootDir, dir);
   const files = walkFiles(rootDir, base, { includeTemplates, scope }).sort((a, b) => a.rel.localeCompare(b.rel));
   const allDocs = files.map((f) => (f.kind === 'code' ? analyzeCodeFile(f.full, f.rel) : analyzeDoc(f.full, f.rel)));
   const skippedDeprecated = allDocs.filter((d) => d.kind === 'doc' && DEPRECATED_STATUSES.has(d.status)).length;
@@ -189,6 +199,34 @@ export function formatItemL1(item) {
 
 export function formatItemL2(item, sectionOrSymbol = '') {
   return item.kind === 'code' ? formatCodeL2(item, sectionOrSymbol) : formatL2(item, sectionOrSymbol);
+}
+
+export function formatDirectoryRollup(items, { depth = 2 } = {}) {
+  const buckets = new Map();
+  for (const item of items) {
+    const dirPart = path.dirname(item.path).replace(/\\/g, '/');
+    const key = dirPart === '.' ? '(root)' : dirPart.split('/').slice(0, depth).join('/');
+    let b = buckets.get(key);
+    if (!b) {
+      b = { dir: key, files: 0, tok: 0, langs: new Set() };
+      buckets.set(key, b);
+    }
+    b.files += 1;
+    b.tok += item.estFullTok || 0;
+    b.langs.add(item.kind === 'code' ? (item.lang || 'code') : 'md');
+  }
+  const rows = [...buckets.values()]
+    .sort((a, b) => a.dir.localeCompare(b.dir))
+    .map((b) => `${b.dir} | ${b.files} file${b.files === 1 ? '' : 's'} | ~${b.tok.toLocaleString()} tok | ${[...b.langs].sort().join(', ')}`);
+  rows.push('', `(Rollup for ${items.length} files — zoom in with dir="<folder>" or search with sip_search(query))`);
+  return rows.join('\n');
+}
+
+export function formatIndexOutput(activeDocs, { maxFiles = DEFAULT_ROLLUP_THRESHOLD, flat = false } = {}) {
+  if (!flat && activeDocs.length > maxFiles) {
+    return { rolledUp: true, text: formatDirectoryRollup(activeDocs) };
+  }
+  return { rolledUp: false, text: activeDocs.map(formatItemL0).join('\n') };
 }
 
 function clip(text, max = 64) {
@@ -240,7 +278,12 @@ export function formatL2(doc, sectionQuery = '') {
 
 export function resolveDoc(rootDir, allDocs, target) {
   const norm = String(target || '').replace(/\\/g, '/').replace(/^\.\//, '');
-  const abs = path.resolve(rootDir, norm);
+  let abs;
+  try {
+    abs = assertInsideRoot(rootDir, norm);
+  } catch {
+    return null;
+  }
   const found = allDocs.find((d) => d.path === norm || path.resolve(rootDir, d.path) === abs || d.id === norm);
   if (found) return found;
   if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {

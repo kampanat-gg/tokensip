@@ -31,6 +31,7 @@ AI coding agents burn most of their context window opening entire source files, 
 | **`L3`** | Full verbatim `.md` source | Full verbatim source | **Lossless 100%** |
 
 > **Safe Editing Rule:** Use `L0`/`L1` to navigate and understand contracts. Always pull `L2` (or `L3`) for the target symbol before editing code.
+> **Large Repo Safe:** Above `80` active files, `sip_index` / `tokensip index` automatically rolls up into per-folder summaries (keeping responses under ~1,000 tokens even on 1,000+ file monorepos). Pass `dir: "src/auth"` to zoom in, or `--flat` on CLI to list every file.
 
 ---
 

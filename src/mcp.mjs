@@ -4,8 +4,10 @@
  */
 
 import {
+  assertInsideRoot,
   bm25Search,
   estimateTokens,
+  formatIndexOutput,
   formatItemL0,
   formatItemL1,
   formatItemL2,
@@ -14,16 +16,18 @@ import {
 } from './engine.mjs';
 import { formatStatsReport, readStats, recordSavings } from './stats.mjs';
 
-const SERVER_INFO = { name: 'tokensip', version: '0.2.0' };
+const SERVER_INFO = { name: 'tokensip', version: '0.2.1' };
 const DEFAULT_PROTOCOL = '2024-11-05';
 
 export const MCP_TOOLS = [
   {
     name: 'sip_index',
-    description: 'Return L0 1-line index stubs for all active docs and code files (~15-20 tok/file). Always call this before reading full files.',
+    description: 'Return L0 1-line index stubs (or automatic directory rollup above 80 files) for active docs and code files. Always call this before reading full files.',
     inputSchema: {
       type: 'object',
       properties: {
+        dir: { type: 'string', description: 'Optional relative subfolder to zoom into (e.g. "src/modules/auth").' },
+        flat: { type: 'boolean', description: 'Force flat file list even above 80 files.' },
         scope: { type: 'string', enum: ['all', 'docs', 'code'], description: 'Filter corpus scope (default all).' },
         includeDeprecated: { type: 'boolean', description: 'Include deprecated/superseded docs (default false).' },
       },
@@ -91,14 +95,26 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
   const scope = ['all', 'docs', 'code'].includes(args.scope) ? args.scope : defaultScope;
   const opts = { dir: docsDir, scope, includeDeprecated: Boolean(args.includeDeprecated) };
   if (name === 'sip_index') {
-    const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, opts);
-    const body = activeDocs.map(formatItemL0).join('\n') || `No active files found in ${docsDir}/`;
+    const requestedDir = typeof args.dir === 'string' && args.dir.trim() ? args.dir.trim() : docsDir;
+    try {
+      assertInsideRoot(rootDir, requestedDir);
+    } catch {
+      return toolText(`Path escapes workspace root: ${requestedDir}`, true);
+    }
+    const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(rootDir, { ...opts, dir: requestedDir });
+    const { text } = formatIndexOutput(activeDocs, { flat: Boolean(args.flat) });
+    const body = text || `No active files found in ${requestedDir}/`;
     const note = skippedDeprecated && !opts.includeDeprecated ? `\n\n(${skippedDeprecated} deprecated/superseded doc(s) hidden)` : '';
     const out = `${body}${note}`;
     recordSavings(rootDir, { action: 'sip_index', fullTok: totalFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
   if (name === 'sip_pack') {
+    try {
+      assertInsideRoot(rootDir, args.target);
+    } catch {
+      return toolText(`Path escapes workspace root: ${args.target}`, true);
+    }
     const { allDocs } = loadCorpus(rootDir, { dir: docsDir, scope: 'all', includeDeprecated: true });
     const item = resolveItem(rootDir, allDocs, args.target);
     if (!item) return toolText(`File not found: ${args.target}`, true);
@@ -107,6 +123,11 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     return toolText(out);
   }
   if (name === 'sip_extract') {
+    try {
+      assertInsideRoot(rootDir, args.target);
+    } catch {
+      return toolText(`Path escapes workspace root: ${args.target}`, true);
+    }
     const { allDocs } = loadCorpus(rootDir, { dir: docsDir, scope: 'all', includeDeprecated: true });
     const item = resolveItem(rootDir, allDocs, args.target);
     if (!item) return toolText(`File not found: ${args.target}`, true);

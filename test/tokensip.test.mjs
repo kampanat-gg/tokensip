@@ -9,12 +9,14 @@ import {
   analyzeCodeFile,
   bm25Search,
   computeSummary,
+  estimateTokens,
   formatItemL0,
   formatItemL1,
   formatItemL2,
   formatL0,
   formatL1,
   formatL2,
+  handleToolCall,
   loadCorpus,
   loadDocs,
   parseJsTs,
@@ -275,7 +277,7 @@ test('MCP STDIO server (NDJSON) serves Docs + Code + SQL across all 5 sip_* tool
 
   try {
     const init = await call(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
-    assert.equal(init.result.serverInfo.version, '0.2.0');
+    assert.equal(init.result.serverInfo.version, '0.2.1');
     const list = await call(2, 'tools/list', {});
     assert.deepEqual(list.result.tools.map((t) => t.name), ['sip_index', 'sip_pack', 'sip_extract', 'sip_search', 'sip_stats']);
 
@@ -335,6 +337,54 @@ test('MCP STDIO server supports strict Content-Length header framing', async () 
     assert.equal(list.result.tools.length, 5);
   } finally {
     child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('200-file monorepo triggers auto directory rollup and supports subfolder zoom-in', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensip-rollup-'));
+  try {
+    const folders = ['src/auth', 'src/billing', 'src/claims', 'src/notify', 'src/shared'];
+    for (const f of folders) {
+      fs.mkdirSync(path.join(dir, f), { recursive: true });
+      for (let i = 1; i <= 40; i++) {
+        fs.writeFileSync(path.join(dir, f, `mod-${i}.ts`), `export function fn${i}() { return ${i}; }\n`);
+      }
+    }
+    const rolled = handleToolCall(dir, '.', 'sip_index', {});
+    const rolledTxt = rolled.content[0].text;
+    assert.ok(!rolled.isError);
+    assert.match(rolledTxt, /src\/auth \| 40 files/);
+    assert.match(rolledTxt, /Rollup for 200 files/);
+    assert.ok(estimateTokens(rolledTxt) < 500, `rollup should be compact (<500 tok), got ${estimateTokens(rolledTxt)}`);
+    assert.ok(!rolledTxt.includes('mod-40.ts'), 'must not dump all 200 file lines');
+
+    const zoomed = handleToolCall(dir, '.', 'sip_index', { dir: 'src/auth' });
+    const zoomedTxt = zoomed.content[0].text;
+    assert.ok(!zoomed.isError);
+    assert.match(zoomedTxt, /src\/auth\/mod-1\.ts/);
+    assert.match(zoomedTxt, /src\/auth\/mod-40\.ts/);
+    assert.ok(!zoomedTxt.includes('src/billing/'));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('root-boundary path-traversal guard blocks escaping workspace root', () => {
+  const dir = makeFullProject();
+  try {
+    const idx = handleToolCall(dir, '.', 'sip_index', { dir: '../../' });
+    assert.equal(idx.isError, true);
+    assert.match(idx.content[0].text, /escapes workspace root/i);
+
+    const pk = handleToolCall(dir, '.', 'sip_pack', { target: '../../etc/passwd' });
+    assert.equal(pk.isError, true);
+    assert.match(pk.content[0].text, /escapes workspace root/i);
+
+    const ext = handleToolCall(dir, '.', 'sip_extract', { target: '../outside.md', level: 3 });
+    assert.equal(ext.isError, true);
+    assert.match(ext.content[0].text, /escapes workspace root/i);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
