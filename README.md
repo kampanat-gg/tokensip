@@ -14,7 +14,17 @@
 npx -y tokensip init --dir .
 ```
 
-Runs locally (`0` LLM tokens), leaves existing files untouched, creates `.tokensip/index.md`, and safely merges this into `.mcp.json`:
+Runs locally (`0` LLM tokens), creates `.tokensip/index.md`, configures `.mcp.json` (Claude Code), and auto-detects Cursor (`.cursor/`) and Antigravity (`.agents/` / `.agent/`).
+
+| Client | Command / Config |
+| :--- | :--- |
+| **Claude Code** | `npx -y tokensip init --dir .` → merges `.mcp.json` |
+| **Cursor** | `npx -y tokensip init --dir . --client cursor` → merges `.cursor/mcp.json` |
+| **Antigravity** | `npx -y tokensip init --dir . --client antigravity` → creates `.agents/plugins/tokensip/` (plugin + MCP + 3-line steering rule) |
+| **Codex CLI** | `codex mcp add tokensip -- npx -y tokensip mcp --dir . --scope all` |
+| **All three** | `npx -y tokensip init --dir . --client all` |
+
+All configs run the same local STDIO server (and auto-track workspace folders via MCP `roots/list`):
 
 ```json
 {
@@ -27,7 +37,7 @@ Runs locally (`0` LLM tokens), leaves existing files untouched, creates `.tokens
 }
 ```
 
-Restart your MCP client (Claude Code, Cursor, Antigravity, Codex).
+Restart or reload your MCP client after setup.
 
 ## Why It Works: Before vs. After
 
@@ -104,7 +114,7 @@ Respects `.gitignore` (including nested files and `!` negation) and `.tokensipig
 | `sip_stats` | — | Local token and estimated USD savings from `.tokensip/stats.json` |
 
 ```text
-tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]
+tokensip init [--dir .] [--scope all|docs|code] [--client auto|claude|cursor|antigravity|all] [--no-mcp]
 tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
 tokensip pack <path> [--dir .] [--json]
 tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
@@ -146,7 +156,7 @@ Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` 
 - **Safe previews & stats:** redacts sensitive keys (`key`/`secret`/`token`/`pass`/`auth`) in JSON/YAML/TOML `L1` skeletons; `.tokensip/stats.json` stores numeric counters only.
 
 ```bash
-npm test      # run node --test suite (23/23)
+npm test      # run node --test suite (26/26)
 npm run bench # reproduce Suite A, B, and C benchmarks
 ```
 

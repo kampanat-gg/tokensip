@@ -1113,3 +1113,143 @@ test('CLI exits 1 cleanly without stack traces on traversal, ENOTDIR, and invali
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('runInit supports multi-client bootstrap (auto, cursor, antigravity, all) with symlink guards', () => {
+  // 1. Clean repo with auto only creates .mcp.json (no .cursor or .agents clutter)
+  const cleanDir = makeFullProject();
+  try {
+    const res = runInit(cleanDir, { dir: '.', scope: 'all', client: 'auto' });
+    assert.equal(res.mcpTargets.length, 1);
+    assert.equal(res.mcpTargets[0].client, 'claude');
+    assert.equal(fs.existsSync(path.join(cleanDir, '.mcp.json')), true);
+    assert.equal(fs.existsSync(path.join(cleanDir, '.cursor', 'mcp.json')), false);
+    assert.equal(fs.existsSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip')), false);
+
+    // 2. Existing .cursor and .agents directories are auto-detected
+    fs.mkdirSync(path.join(cleanDir, '.cursor'), { recursive: true });
+    fs.writeFileSync(path.join(cleanDir, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { other: { command: 'echo' } } }));
+    fs.mkdirSync(path.join(cleanDir, '.agents'), { recursive: true });
+    const autoRes = runInit(cleanDir, { dir: '.', scope: 'all', client: 'auto' });
+    assert.deepEqual(autoRes.mcpTargets.map((t) => t.client), ['claude', 'cursor', 'antigravity']);
+    const curCfg = JSON.parse(fs.readFileSync(path.join(cleanDir, '.cursor', 'mcp.json'), 'utf8'));
+    assert.ok(curCfg.mcpServers.other);
+    assert.ok(curCfg.mcpServers.tokensip);
+    assert.equal(fs.existsSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip', 'plugin.json')), true);
+    assert.equal(fs.existsSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip', 'mcp_config.json')), true);
+    assert.equal(fs.existsSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip', 'rules', 'AGENTS.md')), true);
+    assert.match(fs.readFileSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip', 'rules', 'AGENTS.md'), 'utf8'), /sip_index/);
+
+    // 3. Preserves custom plugin.json & rules/AGENTS.md on re-init
+    fs.writeFileSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip', 'rules', 'AGENTS.md'), '# custom rule\n');
+    runInit(cleanDir, { dir: '.', scope: 'all', client: 'antigravity' });
+    assert.equal(fs.readFileSync(path.join(cleanDir, '.agents', 'plugins', 'tokensip', 'rules', 'AGENTS.md'), 'utf8'), '# custom rule\n');
+  } finally {
+    fs.rmSync(cleanDir, { recursive: true, force: true });
+  }
+
+  // 4. Explicit client='all' creates all three even on a fresh repo
+  const allDir = makeFullProject();
+  try {
+    const res = runInit(allDir, { dir: '.', scope: 'docs', client: 'all' });
+    assert.deepEqual(res.mcpTargets.map((t) => t.client), ['claude', 'cursor', 'antigravity']);
+    for (const rel of ['.mcp.json', '.cursor/mcp.json', '.agents/plugins/tokensip/mcp_config.json']) {
+      const cfg = JSON.parse(fs.readFileSync(path.join(allDir, rel), 'utf8'));
+      assert.deepEqual(cfg.mcpServers.tokensip.args, ['-y', 'tokensip', 'mcp', '--dir', '.', '--scope', 'docs']);
+    }
+  } finally {
+    fs.rmSync(allDir, { recursive: true, force: true });
+  }
+
+  // 5. Symlinked .agents directory is skipped safely (no escape write)
+  const symDir = makeFullProject();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensip-symout-'));
+  try {
+    fs.symlinkSync(outside, path.join(symDir, '.agents'));
+    const res = runInit(symDir, { dir: '.', scope: 'all', client: 'antigravity' });
+    assert.equal(res.mcpUpdated, false);
+    assert.match(res.mcpWarning, /symlink/i);
+    assert.equal(fs.existsSync(path.join(outside, 'plugins', 'tokensip', 'mcp_config.json')), false);
+  } finally {
+    fs.rmSync(symDir, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test('CLI rejects invalid --client cleanly', async () => {
+  const dir = makeFullProject();
+  try {
+    const res = await new Promise((resolve) => {
+      const child = spawn(process.execPath, [BIN_PATH, 'init', '--client', 'bogus'], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', (c) => { stderr += c.toString('utf8'); });
+      child.on('close', (code) => resolve({ code, stderr }));
+    });
+    assert.equal(res.code, 1);
+    assert.match(res.stderr, /Invalid --client/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('MCP STDIO server tracks workspace root via roots/list unless --root is explicit', async () => {
+  const emptyCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensip-emptycwd-'));
+  const targetRepo = makeFullProject();
+  const runProbe = async (extraArgs = []) => {
+    const child = spawn(process.execPath, [BIN_PATH, 'mcp', '--dir', '.', '--scope', 'all', ...extraArgs], {
+      cwd: emptyCwd,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let buf = '';
+    const byId = new Map();
+    let rootsRequested = false;
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        const msg = JSON.parse(line);
+        if (msg.method === 'roots/list' && msg.id !== undefined) {
+          rootsRequested = true;
+          child.stdin.write(`${JSON.stringify({
+            jsonrpc: '2.0',
+            id: msg.id,
+            result: { roots: [{ uri: `file://${targetRepo}`, name: 'target' }] },
+          })}\n`);
+        } else if (msg.id !== undefined && byId.has(msg.id)) {
+          byId.get(msg.id)(msg);
+          byId.delete(msg.id);
+        }
+      }
+    });
+    const call = (id, method, params = {}) => new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+      byId.set(id, (m) => { clearTimeout(t); resolve(m); });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    });
+    try {
+      await call(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: { roots: { listChanged: true } } });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+      await new Promise((r) => setTimeout(r, 120));
+      const idxRes = await call(2, 'tools/call', { name: 'sip_index', arguments: {} });
+      return { rootsRequested, text: idxRes.result?.content?.[0]?.text || '' };
+    } finally {
+      child.kill('SIGTERM');
+    }
+  };
+  try {
+    // Without --root: switches automatically to targetRepo via roots/list
+    const auto = await runProbe();
+    assert.equal(auto.rootsRequested, true);
+    assert.match(auto.text, /auth\.ts|billing/i);
+
+    // With explicit --root: ignores roots/list and stays anchored to emptyCwd
+    const pinned = await runProbe(['--root', emptyCwd]);
+    assert.equal(pinned.rootsRequested, false);
+    assert.match(pinned.text, /No active files found/i);
+  } finally {
+    fs.rmSync(emptyCwd, { recursive: true, force: true });
+    fs.rmSync(targetRepo, { recursive: true, force: true });
+  }
+});

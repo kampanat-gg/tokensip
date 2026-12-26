@@ -1,6 +1,6 @@
 {
   "name": "tokensip",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Sip tokens, don't gulp them. Multi-level semantic context compression MCP server & CLI for docs, code, SQL, and JSON.",
   "type": "module",
   "license": "Apache-2.0",

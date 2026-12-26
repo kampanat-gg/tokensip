@@ -7,6 +7,7 @@
 import path from 'node:path';
 import {
   PACKAGE_VERSION,
+  VALID_CLIENTS,
   bm25Search,
   computeSummary,
   estimateTokens,
@@ -30,7 +31,7 @@ const argv = process.argv.slice(2);
 const cmd = argv[0] || '--help';
 const rest = argv.slice(1);
 
-const FLAGS_WITH_VALUE = new Set(['--root', '--dir', '--scope', '--level', '--top', '--ttl']);
+const FLAGS_WITH_VALUE = new Set(['--root', '--dir', '--scope', '--level', '--top', '--ttl', '--client']);
 const hasFlag = (f) => rest.includes(f);
 const getOpt = (f, fallback = null) => {
   const i = rest.indexOf(f);
@@ -64,6 +65,13 @@ if (HAS_SCOPE && !['all', 'docs', 'code'].includes(SCOPE_RAW)) {
   process.exit(1);
 }
 const SCOPE = ['all', 'docs', 'code'].includes(SCOPE_RAW) ? SCOPE_RAW : 'all';
+const HAS_CLIENT = rest.includes('--client');
+const CLIENT_RAW = getOpt('--client', 'auto');
+if (HAS_CLIENT && !VALID_CLIENTS.has(CLIENT_RAW)) {
+  console.error(`Invalid --client "${CLIENT_RAW}". Expected one of: auto, claude, cursor, antigravity, all.`);
+  process.exit(1);
+}
+const CLIENT = VALID_CLIENTS.has(CLIENT_RAW) ? CLIENT_RAW : 'auto';
 const AS_JSON = hasFlag('--json');
 const INCLUDE_DEPRECATED = hasFlag('--include-deprecated');
 const positionals = getPositionals();
@@ -72,7 +80,7 @@ function printHelp() {
   console.log(`tokensip v${VERSION} — Sip tokens, don't gulp them.
 
 Usage:
-  tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]
+  tokensip init [--dir .] [--scope all|docs|code] [--client auto|claude|cursor|antigravity|all] [--no-mcp]
   tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
   tokensip pack <path> [--dir .] [--json]
   tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
@@ -88,11 +96,19 @@ try {
   } else if (cmd === '--version' || cmd === '-v') {
     console.log(VERSION);
   } else if (cmd === 'init') {
-    const res = runInit(ROOT, { dir: DIR, scope: SCOPE, noMcp: hasFlag('--no-mcp') });
+    const res = runInit(ROOT, { dir: DIR, scope: SCOPE, noMcp: hasFlag('--no-mcp'), client: CLIENT });
     console.log(`Initialized tokensip (${res.filesCount} active file(s) · ~${res.fullTok.toLocaleString()} tok -> L0 ~${res.l0Tok.toLocaleString()} tok, -${res.savingsPct}%)`);
     console.log(`  Index: ${res.indexPath}`);
-    if (res.mcpUpdated) console.log(`  MCP:   ${res.mcpPath} (merged "tokensip" server)`);
-    if (res.mcpWarning) console.warn(`  Warn:  ${res.mcpWarning}`);
+    for (const t of res.mcpTargets) {
+      if (t.updated) console.log(`  MCP:   ${t.path} (${t.client}, merged "tokensip" server)`);
+      if (t.warning) console.warn(`  Warn:  ${t.warning}`);
+    }
+    for (const pf of res.pluginFiles) {
+      console.log(`  File:  ${pf}`);
+    }
+    if (!hasFlag('--no-mcp')) {
+      console.log(`  Codex: codex mcp add tokensip -- npx -y tokensip mcp --dir ${DIR} --scope ${SCOPE}`);
+    }
   } else if (cmd === 'index') {
     const level = Number.parseInt(getOpt('--level', '0'), 10) === 1 ? 1 : 0;
     const { activeDocs, skippedDeprecated, totalFullTok } = loadCorpus(ROOT, { dir: DIR, scope: SCOPE, includeDeprecated: INCLUDE_DEPRECATED });
@@ -153,7 +169,7 @@ try {
     console.log(formatCheckReport(res));
     if (!res.ok) process.exit(1);
   } else if (cmd === 'mcp') {
-    startMcpServer({ rootDir: ROOT, docsDir: DIR, scope: SCOPE });
+    startMcpServer({ rootDir: ROOT, docsDir: DIR, scope: SCOPE, explicitRoot: hasFlag('--root') });
   } else {
     console.error(`Unknown command: ${cmd}\n`);
     printHelp();

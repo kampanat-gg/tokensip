@@ -55,7 +55,7 @@ export {
   runCheck,
 } from './check.mjs';
 
-export { runInit } from './init.mjs';
+export { VALID_CLIENTS, runInit } from './init.mjs';
 
 export {
   MCP_TOOLS,

@@ -3,7 +3,9 @@
  * Auto-detects both NDJSON (newline-delimited JSON) and `Content-Length:` framing.
  */
 
+import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   PACKAGE_VERSION,
   assertInsideRoot,
@@ -260,9 +262,13 @@ function parseContentLengthHeader(header) {
   return { ok: true, length: foundLen };
 }
 
-export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope = 'all' } = {}) {
+export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope = 'all', explicitRoot = false } = {}) {
   let useContentLength = false;
   let buffer = Buffer.alloc(0);
+  let activeRootDir = rootDir;
+  let clientSupportsRoots = false;
+  let nextServerReqId = 1;
+  const pendingRootsReqIds = new Set();
 
   const send = (payload) => {
     const json = JSON.stringify(payload);
@@ -278,13 +284,48 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
     send({ jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } });
   };
 
+  const requestRoots = () => {
+    if (explicitRoot || !clientSupportsRoots) return;
+    const reqId = `tokensip-roots-${nextServerReqId++}`;
+    pendingRootsReqIds.add(reqId);
+    send({ jsonrpc: '2.0', id: reqId, method: 'roots/list' });
+  };
+
+  const applyRootsResult = (result) => {
+    if (explicitRoot || !result || !Array.isArray(result.roots)) return;
+    for (const root of result.roots) {
+      const uri = root && typeof root.uri === 'string' ? root.uri : '';
+      if (!uri.startsWith('file://')) continue;
+      try {
+        const resolved = path.resolve(fileURLToPath(uri));
+        if (fs.statSync(resolved).isDirectory()) {
+          activeRootDir = resolved;
+          return;
+        }
+      } catch {
+        // Ignore invalid or inaccessible root URIs
+      }
+    }
+  };
+
   const handleMessage = (msg) => {
     if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
       sendError(null, -32600, 'Invalid Request');
       return;
     }
-    const { id, jsonrpc, method, params } = msg;
-    if (id === undefined) return; // Notification
+    const { id, jsonrpc, method, params, result } = msg;
+    // Handle responses to server-initiated requests (e.g. roots/list)
+    if (method === undefined && id !== undefined && pendingRootsReqIds.has(id)) {
+      pendingRootsReqIds.delete(id);
+      if (result && typeof result === 'object') applyRootsResult(result);
+      return;
+    }
+    if (id === undefined) {
+      if (method === 'notifications/initialized' || method === 'notifications/roots/list_changed') {
+        requestRoots();
+      }
+      return;
+    }
     if (jsonrpc !== '2.0' || typeof method !== 'string') {
       sendError(id, -32600, 'Invalid Request');
       return;
@@ -295,6 +336,7 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
         const protocolVersion = (typeof reqVer === 'string' && SUPPORTED_PROTOCOLS.has(reqVer))
           ? reqVer
           : DEFAULT_PROTOCOL;
+        clientSupportsRoots = Boolean(params && typeof params === 'object' && params.capabilities && params.capabilities.roots);
         send({
           jsonrpc: '2.0',
           id,
@@ -317,7 +359,7 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
           sendError(id, -32602, 'Invalid params: arguments must be an object');
           return;
         }
-        const res = handleToolCall(rootDir, docsDir, params.name, params.arguments || {}, scope);
+        const res = handleToolCall(activeRootDir, docsDir, params.name, params.arguments || {}, scope);
         send({ jsonrpc: '2.0', id, result: res });
       } else {
         sendError(id, -32601, `Method not found: ${method}`);
