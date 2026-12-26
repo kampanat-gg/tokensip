@@ -22,6 +22,7 @@ import {
   formatL0,
   formatL1,
   formatL2,
+  formatStatsReport,
   handleToolCall,
   loadCorpus,
   loadDocs,
@@ -1297,5 +1298,45 @@ test('MCP STDIO server auto-resolves project root when launched from .agents/plu
     }
   } finally {
     fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('stats separates 1:1 direct file savings from discovery calls (excluded from USD)', () => {
+  const dir = makeFullProject();
+  try {
+    // 4 discovery calls (should NOT inflate direct file savings or USD)
+    recordSavings(dir, { action: 'sip_index', fullTok: 10000, servedTok: 100 });
+    recordSavings(dir, { action: 'sip_index', fullTok: 10000, servedTok: 100 });
+    recordSavings(dir, { action: 'sip_index', fullTok: 10000, servedTok: 100 });
+    recordSavings(dir, { action: 'sip_search', fullTok: 10000, servedTok: 120 });
+    // 3 direct 1:1 file calls
+    recordSavings(dir, { action: 'sip_pack', fullTok: 5000, servedTok: 200 });
+    recordSavings(dir, { action: 'sip_extract_l2', fullTok: 5000, servedTok: 300 });
+    recordSavings(dir, { action: 'sip_extract_l2', fullTok: 5000, servedTok: 500 });
+
+    const stats = readStats(dir);
+    const summary = computeSummary(stats);
+
+    assert.equal(summary.direct.calls, 3);
+    assert.equal(summary.direct.fullTok, 15000);
+    assert.equal(summary.direct.servedTok, 1000);
+    assert.equal(summary.direct.savedTok, 14000);
+    assert.equal(summary.direct.savingsPct, 93);
+    assert.equal(summary.direct.usdStandard, Number(((14000 / 1_000_000) * 3).toFixed(4)));
+    assert.equal(summary.direct.usdHeavy, Number(((14000 / 1_000_000) * 15).toFixed(4)));
+
+    assert.equal(summary.discovery.calls, 4);
+    assert.equal(summary.discovery.corpusTok, 40000);
+    assert.equal(summary.discovery.servedTok, 420);
+
+    // Format check
+    const report = formatStatsReport(stats);
+    assert.match(report, /Direct file reads \(1:1 vs full file\):/);
+    assert.match(report, /Discovery \(L0\/search — excluded from USD\):/);
+    assert.match(report, /sip_index \(discovery\): 3 calls · served 300 tok/);
+    assert.match(report, /Note: Measures context tokens served vs full files \(excludes turn overhead & prompt caching\)\./);
+    assert.match(report, /\$0\.0420 \(@\$3\/1M\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
