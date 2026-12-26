@@ -1,7 +1,7 @@
 ---
 name: tokensip
 description: Progressive 4-level semantic context compression workflow (L0 index -> L1 pack/skeleton -> L2 section/symbol/line-range -> L3 verbatim) using the tokensip MCP server or CLI for Markdown docs, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML.
-license: MIT
+license: Apache-2.0
 ---
 
 # tokensip — Sip Tokens, Don't Gulp Them

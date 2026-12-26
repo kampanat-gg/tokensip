@@ -3,7 +3,7 @@
   "version": "0.2.2",
   "description": "Sip tokens, don't gulp them. Multi-level semantic context compression MCP server & CLI for docs, code, SQL, and JSON.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Kampanat Namkorn (https://github.com/kampanat-gg)",
   "repository": {
     "type": "git",
@@ -30,7 +30,8 @@
     "src/",
     "README.md",
     "SKILL.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "keywords": [
     "mcp",

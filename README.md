@@ -2,7 +2,7 @@
 
 Sip tokens, don't gulp them. Local-first MCP server and CLI that compresses Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML into 4 progressive levels (`L0`–`L3`).
 
-English | [ภาษาไทย](./README.th.md) · [npm](https://www.npmjs.com/package/tokensip) · Node >= 18 · 0 dependencies · MIT
+[npm](https://www.npmjs.com/package/tokensip) · Node >= 18 · 0 dependencies · Apache-2.0
 
 ## Quick Start
 
@@ -130,4 +130,4 @@ npm test      # run node --test suite
 npm run bench # reproduce benchmarks above
 ```
 
-MIT © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)
+Apache-2.0 © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)
