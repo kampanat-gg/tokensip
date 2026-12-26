@@ -1,16 +1,20 @@
 # tokensip
 
-Sip tokens, don't gulp them. Local-first MCP server and CLI that compresses Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML into 4 progressive levels (`L0`–`L3`).
+**Your coding agents keep re-reading the same full files — filling the context window and triggering `/compact` early.**
+
+`tokensip` is a zero-dependency local MCP server and CLI that serves **L0 maps → L1 skeletons → L2 exact symbols**, loading full L3 files only when editing.
 
 [npm](https://www.npmjs.com/package/tokensip) · Node >= 18 · 0 dependencies · Apache-2.0
 
-## Quick Start
+![pstack × tokensip — -93% context loaded](https://raw.githubusercontent.com/kampanat-gg/tokensip/main/docs/hero.png)
+
+## Try It in 10 Seconds
 
 ```bash
 npx -y tokensip init --dir .
 ```
 
-Runs locally (`0` LLM tokens), leaves existing files untouched, creates `.tokensip/index.md`, and merges this entry into `.mcp.json`:
+Runs locally (`0` LLM tokens), leaves existing files untouched, creates `.tokensip/index.md`, and safely merges this into `.mcp.json`:
 
 ```json
 {
@@ -23,38 +27,56 @@ Runs locally (`0` LLM tokens), leaves existing files untouched, creates `.tokens
 }
 ```
 
-Restart your MCP client (Claude Code, Cursor, Antigravity, Codex). To steer agents to use it first, drop [`SKILL.md`](./SKILL.md) into your skills folder or add these 3 lines to `AGENTS.md` / `CLAUDE.md` / `.cursorrules`:
+Restart your MCP client (Claude Code, Cursor, Antigravity, Codex).
 
-```markdown
-- Call `sip_index` (use `dir` to zoom in) or `sip_search` before opening files.
-- Read `sip_pack` (L1) for structure and `sip_extract(level=2)` (L2) for exact sections/symbols.
-- Only call `sip_extract(level=3)` or read the raw file when editing or verifying exact lines.
-```
+## Why It Works: Before vs. After
 
-## How It Works
+On a 4-subagent loop (`pstack` / `gstack` style) measured against `tokensip`'s own codebase (`npm run bench`, Suite C):
 
-| Level | Markdown (`.md`) | Code / SQL / JSON | When to use |
-| :--- | :--- | :--- | :--- |
-| `L0` | 1-line stub (path, title, status, est. tokens) | 1-line stub (path, exports/symbols, lines) | Locate relevant files first |
-| `L1` | Semantic pack or auto-summary | Bodyless skeleton (signatures, classes, tables, keys) | Understand structure without reading bodies |
-| `L2` | Exact `#heading` section or line range (`L10-L50`) | Exact function, class, SQL object, JSON dot-path, or line range | Read one specific rule or slice |
-| `L3` | Full file (lossless) | Full file (lossless) | Edit or verify exact lines |
+| Subagent | `tokensip` Strategy | `read_file` | With `tokensip` | Saved |
+| :--- | :--- | ---: | ---: | ---: |
+| **Explorer** | `L0` map + BM25 top 2 (`L1`) | 23,574 tok | **966 tok** | **-96%** |
+| **Designer** | `L1` skeletons (3 files) | 20,791 tok | **1,228 tok** | **-94%** |
+| **Builder** | `L2` ×2 funcs + `L3` `stats.mjs` | 25,004 tok | **2,541 tok** | **-90%** |
+| **Verifier** | `L1` `stats.mjs` + `L2` ×2 funcs | 25,004 tok | **1,648 tok** | **-93%** |
+| **Total (4 agents)** | **`L0 → L1 → L2`, `L3` only on edit** | **94,373 tok** | **6,383 tok** | **-93%** |
 
-Above `80` active files, `sip_index` automatically switches to a folder rollup. Pass `dir` to zoom into a subfolder or `flat: true` (`--flat`) to list every file.
+> **Honest note:** Measures codebase context loaded (not thinking/output tokens or test logs). Still loads full `L3` files when editing — it removes the 4× re-read tax and keeps sessions out of `/compact`.
 
-## Benchmarks (`npm run bench`)
+Single-task benchmarks (`npm run bench`, Suite A & B):
 
 | Workload | Full (`L3`) | Served | Saved |
 | :--- | ---: | ---: | ---: |
 | Docs (10 active + 2 superseded hidden) · `L0` index | 2,692 tok | 288 tok | -89% |
 | Docs · `L1` BM25 top 2 (`sip_search`) | 2,692 tok | 99 tok | -96% |
 | Docs · `L2` single section (`sip_extract`) | 2,692 tok | 45 tok | -98% |
-| Code (`tokensip`, 11 files) · `L0` repo map | 39,678 tok | 195 tok | -100% |
+| Code (`tokensip`, 11 files) · `L0` repo map | 40,424 tok | 207 tok | -99% |
 | Code (`src/engine.mjs`) · `L1` skeleton | 8,295 tok | 733 tok | -91% |
-| Code (`bm25Search`) · `L2` single function | 39,678 tok | 427 tok | -99% |
+| Code (`bm25Search`) · `L2` single function | 40,424 tok | 427 tok | -99% |
 | Monorepo test (200 files) · `L0` auto-rollup | — | 69 tok (5 folders) | — |
 
 MCP tool schemas add ~647 tokens total for all 5 tools. `tokensip init` costs `0` LLM tokens.
+
+## How Progressive Sipping Works
+
+| Level | Markdown (`.md`) | Code / SQL / JSON | When to use |
+| :--- | :--- | :--- | :--- |
+| `L0` | 1-line stub (path, title, status, est. tok) | 1-line stub (path, exports/symbols, lines) | Locate relevant files first |
+| `L1` | Semantic pack or auto-summary | Bodyless skeleton (signatures, classes, tables, keys) | Read structure without bodies |
+| `L2` | Exact `#heading` section or `L10-L50` | Exact symbol, SQL object, JSON dot-path, or `L10-L50` | Inspect one rule or function |
+| `L3` | Full file (lossless) | Full file (lossless) | Edit or verify exact lines |
+
+Above `80` active files, `sip_index` automatically switches to a folder rollup. Pass `dir` to zoom into a subfolder or `flat: true` (`--flat`) to list every file.
+
+## Steer Your AI Agents
+
+Tools only save context when agents use them first. Paste these 3 lines into `CLAUDE.md`, `AGENTS.md`, or `.cursorrules` — or load [`SKILL.md`](./SKILL.md) directly as a standalone Agent Skill:
+
+```markdown
+- Every agent and subagent must call `sip_index` (use `dir` to zoom in) or `sip_search` before opening files.
+- Read `sip_pack` (L1) for structure and `sip_extract(level=2)` (L2) for exact sections, symbols, or `L10-L50` ranges.
+- Only call `sip_extract(level=3)` or read the raw file when editing or verifying exact lines.
+```
 
 ## Supported Formats
 
@@ -69,9 +91,9 @@ MCP tool schemas add ~647 tokens total for all 5 tools. `tokensip init` costs `0
 | JSON | `.json` | Key outline (handles malformed files); dot-path slice (e.g. `scripts.test`) |
 | YAML / TOML | `.yml`, `.yaml`, `.toml` | Top-level keys & `[table]` sections with line ranges |
 
-Respects `.gitignore` and `.tokensipignore`, and skips build/vendor/venv dirs (`node_modules`, `dist`, `target`, `venv`, `vendor`, etc.), lockfiles, `*.min.*`/`*.bundle.*`, and files over `512 KB`.
+Respects `.gitignore` (including nested files and `!` negation) and `.tokensipignore`. Automatically skips build/vendor/venv dirs, lockfiles, `*.min.*`/`*.bundle.*`, and files over `512 KB`.
 
-## MCP Tools
+## MCP Tools & CLI
 
 | Tool | Args | Purpose |
 | :--- | :--- | :--- |
@@ -80,8 +102,6 @@ Respects `.gitignore` and `.tokensipignore`, and skips build/vendor/venv dirs (`
 | `sip_extract` | `target`, `section?`, `level?` (`2\|3`) | `L2` section/symbol/path/`L10-L50` range or `L3` full file |
 | `sip_search` | `query`, `dir?`, `scope?`, `top?`, `level?`, `includeDeprecated?` | Unicode/Thai-aware BM25 search (hides deprecated by default) |
 | `sip_stats` | — | Local token and estimated USD savings from `.tokensip/stats.json` |
-
-## CLI
 
 ```text
 tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]
@@ -96,7 +116,7 @@ tokensip mcp [--root <dir>] [--dir .] [--scope all|docs|code]
 
 ## Optional: Packs, Lifecycle & CI Check
 
-Markdown works with zero edits. For key specs, you can add YAML frontmatter to hide replaced docs and an HTML comment pack returned verbatim at `L1`:
+Markdown works with zero edits. For key specs, add YAML frontmatter to hide replaced docs and an HTML comment pack returned verbatim at `L1`:
 
 ```markdown
 ---
@@ -119,15 +139,15 @@ npx -y tokensip check --dir docs --ttl 180 --strict
 
 Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` tok), `[DOC-STALE]` (warn, past `--ttl` days), `[PACK-STALE-REF]` (warn, points to deprecated/superseded doc).
 
-## Privacy, Development & License
+## Security, Privacy & License
 
-- Runs 100% locally with zero runtime dependencies, zero network calls, and zero telemetry.
-- `.tokensip/stats.json` stores numeric counters only (no file contents, queries, or PII).
-- `sip_index`, `sip_pack`, `sip_extract`, and `sip_search` block path traversal and symlink escapes outside the workspace root (and enforce configured `--dir`/`--scope` containment).
+- **100% local:** zero runtime dependencies, zero network calls, zero telemetry.
+- **Boundary guards:** blocks external and intra-root symlink escapes, dotfiles/`.env`, ignored paths, and respects `--dir`/`--scope` containment across `sip_index`, `sip_pack`, `sip_extract`, and `sip_search`.
+- **Safe previews & stats:** redacts sensitive keys (`key`/`secret`/`token`/`pass`/`auth`) in JSON/YAML/TOML `L1` skeletons; `.tokensip/stats.json` stores numeric counters only.
 
 ```bash
-npm test      # run node --test suite
-npm run bench # reproduce benchmarks above
+npm test      # run node --test suite (23/23)
+npm run bench # reproduce Suite A, B, and C benchmarks
 ```
 
 Apache-2.0 © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)
