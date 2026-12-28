@@ -27,6 +27,11 @@ const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const MAX_HEADER_BYTES = 8 * 1024;
 const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 
+const ROOT_ARG_SCHEMA = {
+  type: 'string',
+  description: 'Optional workspace root name or path when multiple workspaces are open (must match an authorized MCP root).',
+};
+
 export const MCP_TOOLS = [
   {
     name: 'sip_index',
@@ -38,6 +43,7 @@ export const MCP_TOOLS = [
         flat: { type: 'boolean', description: 'Force flat file list even above 80 files.' },
         scope: { type: 'string', enum: ['all', 'docs', 'code'], description: 'Filter corpus scope (default all).' },
         includeDeprecated: { type: 'boolean', description: 'Include deprecated/superseded docs (default false).' },
+        root: ROOT_ARG_SCHEMA,
       },
       additionalProperties: false,
     },
@@ -49,6 +55,7 @@ export const MCP_TOOLS = [
       type: 'object',
       properties: {
         target: { type: 'string', description: 'Relative file path or doc ID.' },
+        root: ROOT_ARG_SCHEMA,
       },
       required: ['target'],
       additionalProperties: false,
@@ -63,6 +70,7 @@ export const MCP_TOOLS = [
         target: { type: 'string', description: 'Relative file path or doc ID.' },
         section: { type: 'string', description: 'Heading substring (md), symbol name (code/sql), dot-path (json), or line range (e.g. "L10-L50") for L2.' },
         level: { type: 'integer', enum: [2, 3], description: '2 = section/symbol/line-range/TOC extract, 3 = full lossless file.' },
+        root: ROOT_ARG_SCHEMA,
       },
       required: ['target'],
       additionalProperties: false,
@@ -80,6 +88,7 @@ export const MCP_TOOLS = [
         top: { type: 'integer', description: 'Max results to return (default 5).' },
         level: { type: 'integer', enum: [0, 1, 2], description: 'Output detail level (default 1).' },
         includeDeprecated: { type: 'boolean', description: 'Include deprecated/superseded docs.' },
+        root: ROOT_ARG_SCHEMA,
       },
       required: ['query'],
       additionalProperties: false,
@@ -90,7 +99,9 @@ export const MCP_TOOLS = [
     description: 'Return local token and estimated USD ROI savings report.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        root: ROOT_ARG_SCHEMA,
+      },
       additionalProperties: false,
     },
   },
@@ -127,8 +138,126 @@ function resolveEffectiveScope(defaultScope, requestedScope) {
   return requestedScope;
 }
 
-export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope = 'all') {
+function realpathSafe(p) {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+function makeRootEntry(rawPath, rawName) {
+  const resolved = path.resolve(rawPath);
+  const realPath = realpathSafe(resolved);
+  const name = (typeof rawName === 'string' && rawName.trim())
+    ? rawName.trim()
+    : (path.basename(resolved) || resolved);
+  return { path: resolved, realPath, name };
+}
+
+function normalizeAllowedRoots(rootDir, rawRoots) {
+  const seen = new Set();
+  const out = [];
+  if (Array.isArray(rawRoots) && rawRoots.length > 0) {
+    for (const item of rawRoots) {
+      if (!item) continue;
+      const p = typeof item === 'string' ? item : item.path;
+      if (typeof p !== 'string' || !p.trim()) continue;
+      const entry = makeRootEntry(p, typeof item === 'object' ? item.name : undefined);
+      if (seen.has(entry.realPath)) continue;
+      seen.add(entry.realPath);
+      out.push(entry);
+    }
+  }
+  if (out.length === 0) {
+    out.push(makeRootEntry(rootDir));
+  }
+  return out;
+}
+
+function isPathWithin(absTarget, realTarget, rootEntry) {
+  const lexMatch = absTarget === rootEntry.path || absTarget.startsWith(rootEntry.path + path.sep);
+  const realMatch = realTarget === rootEntry.realPath || realTarget.startsWith(rootEntry.realPath + path.sep);
+  return realMatch && (lexMatch || realTarget.startsWith(rootEntry.realPath + path.sep) || realTarget === rootEntry.realPath);
+}
+
+function formatMultiRootHint(selected, roots) {
+  if (!Array.isArray(roots) || roots.length <= 1) return '';
+  const others = roots.filter((r) => r.realPath !== selected.realPath).map((r) => r.name);
+  if (!others.length) return '';
+  return `\n\n[workspace: ${selected.name} | other roots: ${others.join(', ')} — pass root="<name>" to switch]`;
+}
+
+function resolveRootForCall(activeRootDir, allowedRoots, name, safeArgs) {
+  const roots = normalizeAllowedRoots(activeRootDir, allowedRoots);
+  if (safeArgs.root !== undefined) {
+    if (typeof safeArgs.root !== 'string' || !safeArgs.root.trim()) {
+      return { error: 'Invalid argument: root must be a non-empty string' };
+    }
+    const raw = safeArgs.root.trim();
+    let asPath = null;
+    if (raw.startsWith('file://')) {
+      try {
+        asPath = path.resolve(fileURLToPath(raw));
+      } catch {
+        return { error: `Root not allowed: "${raw}". Allowed workspace root(s): ${roots.map((r) => r.name).join(', ')}` };
+      }
+    } else if (path.isAbsolute(raw)) {
+      asPath = path.resolve(raw);
+    }
+    if (asPath !== null) {
+      const asReal = realpathSafe(asPath);
+      const matched = roots.find((r) => r.path === asPath || r.realPath === asReal);
+      if (matched) return { selected: matched, roots };
+      return { error: `Root not allowed: "${raw}". Allowed workspace root(s): ${roots.map((r) => r.name).join(', ')}` };
+    }
+    let matches = roots.filter((r) => r.name === raw || path.basename(r.path) === raw);
+    if (matches.length === 0) {
+      const lower = raw.toLowerCase();
+      matches = roots.filter((r) => r.name.toLowerCase() === lower || path.basename(r.path).toLowerCase() === lower);
+    }
+    if (matches.length === 1) return { selected: matches[0], roots };
+    if (matches.length > 1) {
+      return { error: `Ambiguous root "${raw}" matches multiple workspaces; pass the full workspace path instead.` };
+    }
+    return { error: `Root not allowed: "${raw}". Allowed workspace root(s): ${roots.map((r) => r.name).join(', ')}` };
+  }
+
+  if (roots.length > 1) {
+    const isDirTool = name === 'sip_index' || name === 'sip_search';
+    const isTargetTool = name === 'sip_pack' || name === 'sip_extract';
+    const candidate = isDirTool ? safeArgs.dir : (isTargetTool ? safeArgs.target : undefined);
+    if (typeof candidate === 'string' && path.isAbsolute(candidate.trim())) {
+      const candAbs = path.resolve(candidate.trim());
+      const candReal = realpathSafe(candAbs);
+      let best = null;
+      for (const r of roots) {
+        if (!isPathWithin(candAbs, candReal, r)) continue;
+        if (!best || r.realPath.length > best.realPath.length) best = r;
+      }
+      if (best) {
+        const lexMatch = candAbs === best.path || candAbs.startsWith(best.path + path.sep);
+        const rel = lexMatch
+          ? path.relative(best.path, candAbs).replace(/\\/g, '/')
+          : path.relative(best.realPath, candReal).replace(/\\/g, '/');
+        if (isDirTool) return { selected: best, roots, effectiveDir: rel || '.' };
+        if (isTargetTool && rel) return { selected: best, roots, effectiveTarget: rel };
+        return { selected: best, roots };
+      }
+    }
+  }
+
+  return { selected: roots[0], roots };
+}
+
+export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope = 'all', options = {}) {
   const safeArgs = (args && typeof args === 'object' && !Array.isArray(args)) ? args : {};
+  const rootInfo = resolveRootForCall(rootDir, options && options.allowedRoots, name, safeArgs);
+  if (rootInfo.error) {
+    return toolText(rootInfo.error, true);
+  }
+  const activeRoot = rootInfo.selected.path;
+  const multiRootHint = formatMultiRootHint(rootInfo.selected, rootInfo.roots);
   const scope = resolveEffectiveScope(defaultScope, safeArgs.scope);
   if (!scope) {
     return toolText(`Invalid or disallowed scope: ${String(safeArgs.scope)}`, true);
@@ -138,13 +267,14 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
   if (name === 'sip_index') {
     let requestedDir;
     try {
-      requestedDir = resolveScopedDir(rootDir, docsDir, safeArgs.dir);
+      const rawDir = rootInfo.effectiveDir !== undefined ? rootInfo.effectiveDir : safeArgs.dir;
+      requestedDir = resolveScopedDir(activeRoot, docsDir, rawDir);
     } catch (err) {
       return toolText(String(err.message || 'Path escapes workspace root'), true);
     }
     let corpus;
     try {
-      corpus = loadCorpus(rootDir, { ...opts, dir: requestedDir });
+      corpus = loadCorpus(activeRoot, { ...opts, dir: requestedDir });
     } catch (err) {
       return toolText(sanitizeError(err, 'Failed to index directory'), true);
     }
@@ -153,29 +283,31 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     const body = text || `No active files found in ${requestedDir}/`;
     const note = skippedDeprecated && !opts.includeDeprecated ? `\n\n(${skippedDeprecated} deprecated/superseded doc(s) hidden)` : '';
     const out = `${body}${note}`;
-    recordSavings(rootDir, { action: 'sip_index', fullTok: totalFullTok, servedTok: estimateTokens(out) });
-    return toolText(out);
+    recordSavings(activeRoot, { action: 'sip_index', fullTok: totalFullTok, servedTok: estimateTokens(out) });
+    return toolText(`${out}${multiRootHint}`);
   }
 
   if (name === 'sip_pack') {
-    if (typeof safeArgs.target !== 'string' || !safeArgs.target.trim()) {
+    const rawTarget = rootInfo.effectiveTarget !== undefined ? rootInfo.effectiveTarget : safeArgs.target;
+    if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
       return toolText('Missing required argument: target', true);
     }
     let item;
     try {
-      item = resolveTargetFast(rootDir, safeArgs.target, { docsDir, scope: defaultScope, includeDeprecated: true });
+      item = resolveTargetFast(activeRoot, rawTarget, { docsDir, scope: defaultScope, includeDeprecated: true });
     } catch (err) {
       const msg = String(err?.message || '');
       return toolText(msg.includes('escapes') ? msg : sanitizeError(err, 'Failed to read target'), true);
     }
-    if (!item) return toolText(`File not found: ${safeArgs.target}`, true);
+    if (!item) return toolText(`File not found: ${rawTarget}`, true);
     const out = formatItemL1(item);
-    recordSavings(rootDir, { action: 'sip_pack', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
+    recordSavings(activeRoot, { action: 'sip_pack', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
 
   if (name === 'sip_extract') {
-    if (typeof safeArgs.target !== 'string' || !safeArgs.target.trim()) {
+    const rawTarget = rootInfo.effectiveTarget !== undefined ? rootInfo.effectiveTarget : safeArgs.target;
+    if (typeof rawTarget !== 'string' || !rawTarget.trim()) {
       return toolText('Missing required argument: target', true);
     }
     if (safeArgs.section !== undefined && typeof safeArgs.section !== 'string') {
@@ -186,15 +318,15 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     }
     let item;
     try {
-      item = resolveTargetFast(rootDir, safeArgs.target, { docsDir, scope: defaultScope, includeDeprecated: true });
+      item = resolveTargetFast(activeRoot, rawTarget, { docsDir, scope: defaultScope, includeDeprecated: true });
     } catch (err) {
       const msg = String(err?.message || '');
       return toolText(msg.includes('escapes') ? msg : sanitizeError(err, 'Failed to read target'), true);
     }
-    if (!item) return toolText(`File not found: ${safeArgs.target}`, true);
+    if (!item) return toolText(`File not found: ${rawTarget}`, true);
     const level = safeArgs.level === 3 ? 3 : 2;
     const out = level === 3 ? item.content : formatItemL2(item, safeArgs.section || '');
-    recordSavings(rootDir, { action: level === 3 ? 'sip_extract_l3' : 'sip_extract_l2', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
+    recordSavings(activeRoot, { action: level === 3 ? 'sip_extract_l3' : 'sip_extract_l2', fullTok: item.estFullTok, servedTok: estimateTokens(out) });
     return toolText(out);
   }
 
@@ -204,13 +336,14 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     }
     let requestedDir;
     try {
-      requestedDir = resolveScopedDir(rootDir, docsDir, safeArgs.dir);
+      const rawDir = rootInfo.effectiveDir !== undefined ? rootInfo.effectiveDir : safeArgs.dir;
+      requestedDir = resolveScopedDir(activeRoot, docsDir, rawDir);
     } catch (err) {
       return toolText(String(err.message || 'Path escapes workspace root'), true);
     }
     let corpus;
     try {
-      corpus = loadCorpus(rootDir, { ...opts, dir: requestedDir });
+      corpus = loadCorpus(activeRoot, { ...opts, dir: requestedDir });
     } catch (err) {
       return toolText(sanitizeError(err, 'Failed to search directory'), true);
     }
@@ -221,8 +354,8 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     const hits = bm25Search(activeDocs, safeArgs.query, top);
     if (!hits.length) {
       const msg = `No active files matched "${safeArgs.query}".`;
-      recordSavings(rootDir, { action: 'sip_search', fullTok: totalFullTok, servedTok: estimateTokens(msg) });
-      return toolText(msg);
+      recordSavings(activeRoot, { action: 'sip_search', fullTok: totalFullTok, servedTok: estimateTokens(msg) });
+      return toolText(`${msg}${multiRootHint}`);
     }
     const text = hits.map((h) => {
       if (level === 0) return `[${h.score}] ${formatItemL0(h.doc)}`;
@@ -231,12 +364,12 @@ export function handleToolCall(rootDir, docsDir, name, args = {}, defaultScope =
     }).join('\n\n');
     const note = skippedDeprecated && !opts.includeDeprecated ? `\n\n(${skippedDeprecated} deprecated/superseded doc(s) hidden)` : '';
     const out = `${text}${note}`;
-    recordSavings(rootDir, { action: 'sip_search', fullTok: totalFullTok, servedTok: estimateTokens(out) });
-    return toolText(out);
+    recordSavings(activeRoot, { action: 'sip_search', fullTok: totalFullTok, servedTok: estimateTokens(out) });
+    return toolText(`${out}${multiRootHint}`);
   }
 
   if (name === 'sip_stats') {
-    return toolText(formatStatsReport(readStats(rootDir)));
+    return toolText(`${formatStatsReport(readStats(activeRoot))}${multiRootHint}`);
   }
 
   return toolText(`Unknown tool: ${name}`, true);
@@ -288,6 +421,7 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
   let useContentLength = false;
   let buffer = Buffer.alloc(0);
   let activeRootDir = resolveMcpRoot(rootDir, explicitRoot);
+  let allowedRoots = normalizeAllowedRoots(activeRootDir);
   let clientSupportsRoots = false;
   let nextServerReqId = 1;
   const pendingRootsReqIds = new Set();
@@ -315,18 +449,25 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
 
   const applyRootsResult = (result) => {
     if (explicitRoot || !result || !Array.isArray(result.roots)) return;
+    const collected = [];
+    const seen = new Set();
     for (const root of result.roots) {
       const uri = root && typeof root.uri === 'string' ? root.uri : '';
       if (!uri.startsWith('file://')) continue;
       try {
         const resolved = path.resolve(fileURLToPath(uri));
-        if (fs.statSync(resolved).isDirectory()) {
-          activeRootDir = resolved;
-          return;
-        }
+        if (!fs.statSync(resolved).isDirectory()) continue;
+        const entry = makeRootEntry(resolved, root.name);
+        if (seen.has(entry.realPath)) continue;
+        seen.add(entry.realPath);
+        collected.push(entry);
       } catch {
         // Ignore invalid or inaccessible root URIs
       }
+    }
+    if (collected.length > 0) {
+      allowedRoots = collected;
+      activeRootDir = collected[0].path;
     }
   };
 
@@ -381,7 +522,7 @@ export function startMcpServer({ rootDir = process.cwd(), docsDir = '.', scope =
           sendError(id, -32602, 'Invalid params: arguments must be an object');
           return;
         }
-        const res = handleToolCall(activeRootDir, docsDir, params.name, params.arguments || {}, scope);
+        const res = handleToolCall(activeRootDir, docsDir, params.name, params.arguments || {}, scope, { allowedRoots });
         send({ jsonrpc: '2.0', id, result: res });
       } else {
         sendError(id, -32601, `Method not found: ${method}`);

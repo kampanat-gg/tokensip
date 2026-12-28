@@ -115,7 +115,7 @@ Above `80` active files, `sip_index` automatically switches to a folder rollup. 
 Tools only save context when agents use them first. Paste these 3 lines into `CLAUDE.md`, `AGENTS.md`, or `.cursorrules` — or load [`SKILL.md`](./SKILL.md) directly as a standalone Agent Skill:
 
 ```markdown
-- Every agent and subagent must call `sip_index` (use `dir` to zoom in) or `sip_search` before opening files.
+- Every agent and subagent must call `sip_index` (use `dir` to zoom in; pass `root` if multiple workspaces are open) or `sip_search` before opening files.
 - Read `sip_pack` (L1) for structure and `sip_extract(level=2)` (L2) for exact sections, symbols, or `L10-L50` ranges.
 - Only call `sip_extract(level=3)` or read the raw file when editing, verifying exact lines, or for short files (`<100` lines) / known edit targets.
 ```
@@ -139,11 +139,13 @@ Respects `.gitignore` (including nested files and `!` negation) and `.tokensipig
 
 | Tool | Args | Purpose |
 | :--- | :--- | :--- |
-| `sip_index` | `dir?`, `flat?`, `scope?`, `includeDeprecated?` | `L0` stubs or auto folder rollup (`>80` files) |
-| `sip_pack` | `target` | `L1` pack or bodyless skeleton with line ranges |
-| `sip_extract` | `target`, `section?`, `level?` (`2\|3`) | `L2` section/symbol/path/`L10-L50` range or `L3` full file |
-| `sip_search` | `query`, `dir?`, `scope?`, `top?`, `level?`, `includeDeprecated?` | Unicode/Thai-aware BM25 search (hides deprecated by default) |
-| `sip_stats` | — | Local token and estimated USD savings from `.tokensip/stats.json` |
+| `sip_index` | `dir?`, `flat?`, `scope?`, `includeDeprecated?`, `root?` | `L0` stubs or auto folder rollup (`>80` files) |
+| `sip_pack` | `target`, `root?` | `L1` pack or bodyless skeleton with line ranges |
+| `sip_extract` | `target`, `section?`, `level?` (`2\|3`), `root?` | `L2` section/symbol/path/`L10-L50` range or `L3` full file |
+| `sip_search` | `query`, `dir?`, `scope?`, `top?`, `level?`, `includeDeprecated?`, `root?` | Unicode/Thai-aware BM25 search (hides deprecated by default) |
+| `sip_stats` | `root?` | Local token and estimated USD savings from `.tokensip/stats.json` |
+
+When multiple workspaces are open via MCP `roots/list`, pass `root="<name-or-path>"` (or an absolute path inside an authorized root) to switch workspaces; unauthorized roots are rejected.
 
 ```text
 tokensip init [--dir .] [--scope all|docs|code] [--client auto|claude|cursor|antigravity|all] [--no-mcp]

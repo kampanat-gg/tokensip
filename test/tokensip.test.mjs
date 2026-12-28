@@ -1340,3 +1340,238 @@ test('stats separates 1:1 direct file savings from discovery calls (excluded fro
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('multi-root handleToolCall switches authorized roots, auto-matches absolute paths, and blocks unauthorized roots & symlinks', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensip-multiroot-'));
+  const wsA = path.join(base, 'alpha-repo');
+  const wsB = path.join(base, 'beta-repo');
+  const outside = path.join(base, 'outside-secret');
+  const dupParent1 = path.join(base, 'dup1', 'shared-app');
+  const dupParent2 = path.join(base, 'dup2', 'shared-app');
+
+  try {
+    fs.mkdirSync(path.join(wsA, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(wsB, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(wsB, 'docs'), { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.mkdirSync(dupParent1, { recursive: true });
+    fs.mkdirSync(dupParent2, { recursive: true });
+
+    const betaSource = 'export function betaClaim(id) {\n  return `claim:${id}`;\n}\n';
+    fs.writeFileSync(path.join(wsA, 'src', 'alpha.ts'), 'export function alphaSlip() { return 1; }\n');
+    fs.writeFileSync(path.join(wsB, 'src', 'beta.ts'), betaSource);
+    fs.writeFileSync(path.join(wsB, 'docs', 'guide.md'), '# Beta Guide\nDetails about betaClaim.\n');
+    fs.writeFileSync(path.join(outside, 'secret.md'), '# Secret\nTOP_SECRET_VALUE\n');
+    fs.symlinkSync(path.join(outside, 'secret.md'), path.join(wsB, 'docs', 'link.md'));
+    fs.writeFileSync(path.join(dupParent1, 'one.ts'), 'export const one = 1;\n');
+    fs.writeFileSync(path.join(dupParent2, 'two.ts'), 'export const two = 2;\n');
+
+    const allowedRoots = [
+      { path: wsA, name: 'alpha-repo' },
+      { path: wsB, name: 'beta-repo' },
+    ];
+    const opts = { allowedRoots };
+
+    // Default (no root): targets wsA and appends switch hint on index/search/stats
+    const defIdx = handleToolCall(wsA, '.', 'sip_index', {}, 'all', opts);
+    assert.equal(Boolean(defIdx.isError), false);
+    assert.match(defIdx.content[0].text, /alpha\.ts/);
+    assert.doesNotMatch(defIdx.content[0].text, /beta\.ts/);
+    assert.match(defIdx.content[0].text, /\[workspace: alpha-repo \| other roots: beta-repo — pass root="<name>" to switch\]/);
+
+    const defSearch = handleToolCall(wsA, '.', 'sip_search', { query: 'alphaSlip' }, 'all', opts);
+    assert.match(defSearch.content[0].text, /alpha\.ts/);
+    assert.match(defSearch.content[0].text, /\[workspace: alpha-repo \| other roots: beta-repo/);
+
+    const defStats = handleToolCall(wsA, '.', 'sip_stats', {}, 'all', opts);
+    assert.match(defStats.content[0].text, /\[workspace: alpha-repo \| other roots: beta-repo/);
+
+    // Explicit root by name, absolute path, and file:// URI targets wsB across all 5 tools
+    const bIdxName = handleToolCall(wsA, '.', 'sip_index', { root: 'beta-repo' }, 'all', opts);
+    assert.match(bIdxName.content[0].text, /beta\.ts/);
+    assert.doesNotMatch(bIdxName.content[0].text, /alpha\.ts/);
+    assert.match(bIdxName.content[0].text, /\[workspace: beta-repo \| other roots: alpha-repo/);
+
+    const bIdxPath = handleToolCall(wsA, '.', 'sip_index', { root: wsB }, 'all', opts);
+    assert.match(bIdxPath.content[0].text, /beta\.ts/);
+
+    const bPackUri = handleToolCall(wsA, '.', 'sip_pack', { root: `file://${wsB}`, target: 'src/beta.ts' }, 'all', opts);
+    assert.equal(Boolean(bPackUri.isError), false);
+    assert.match(bPackUri.content[0].text, /betaClaim/);
+    assert.doesNotMatch(bPackUri.content[0].text, /\[workspace:/);
+
+    const bExtL2 = handleToolCall(wsA, '.', 'sip_extract', { root: 'beta-repo', target: 'src/beta.ts', section: 'betaClaim', level: 2 }, 'all', opts);
+    assert.equal(Boolean(bExtL2.isError), false);
+    assert.match(bExtL2.content[0].text, /claim:/);
+    assert.doesNotMatch(bExtL2.content[0].text, /\[workspace:/);
+
+    const bExtL3 = handleToolCall(wsA, '.', 'sip_extract', { root: 'beta-repo', target: 'src/beta.ts', level: 3 }, 'all', opts);
+    assert.equal(Boolean(bExtL3.isError), false);
+    assert.equal(bExtL3.content[0].text, betaSource);
+
+    const bSearch = handleToolCall(wsA, '.', 'sip_search', { root: 'beta-repo', query: 'betaClaim' }, 'all', opts);
+    assert.match(bSearch.content[0].text, /beta\.ts/);
+    assert.match(bSearch.content[0].text, /\[workspace: beta-repo \| other roots: alpha-repo/);
+
+    const bStats = handleToolCall(wsA, '.', 'sip_stats', { root: 'beta-repo' }, 'all', opts);
+    assert.match(bStats.content[0].text, /\[workspace: beta-repo \| other roots: alpha-repo/);
+
+    // Auto-match when passing an absolute path inside wsB without root arg
+    const autoIdx = handleToolCall(wsA, '.', 'sip_index', { dir: path.join(wsB, 'src') }, 'all', opts);
+    assert.equal(Boolean(autoIdx.isError), false);
+    assert.match(autoIdx.content[0].text, /beta\.ts/);
+    assert.match(autoIdx.content[0].text, /\[workspace: beta-repo \| other roots: alpha-repo/);
+
+    const autoPack = handleToolCall(wsA, '.', 'sip_pack', { target: path.join(wsB, 'src', 'beta.ts') }, 'all', opts);
+    assert.equal(Boolean(autoPack.isError), false);
+    assert.match(autoPack.content[0].text, /betaClaim/);
+
+    const autoExt = handleToolCall(wsA, '.', 'sip_extract', { target: path.join(wsB, 'src', 'beta.ts'), level: 3 }, 'all', opts);
+    assert.equal(Boolean(autoExt.isError), false);
+    assert.equal(autoExt.content[0].text, betaSource);
+
+    const autoSearch = handleToolCall(wsA, '.', 'sip_search', { query: 'betaClaim', dir: path.join(wsB, 'docs') }, 'all', opts);
+    assert.equal(Boolean(autoSearch.isError), false);
+    assert.match(autoSearch.content[0].text, /guide\.md/);
+
+    // Unauthorized roots rejected
+    for (const badRoot of [outside, 'unknown-repo', '../escape', '   ', 123]) {
+      const res = handleToolCall(wsA, '.', 'sip_index', { root: badRoot }, 'all', opts);
+      assert.equal(res.isError, true, `expected error for root=${String(badRoot)}`);
+    }
+    assert.match(handleToolCall(wsA, '.', 'sip_index', { root: outside }, 'all', opts).content[0].text, /Root not allowed/i);
+
+    // Symlink escape inside wsB blocked via explicit root AND via absolute path
+    const symNamed = handleToolCall(wsA, '.', 'sip_extract', { root: 'beta-repo', target: 'docs/link.md', level: 3 }, 'all', opts);
+    assert.equal(symNamed.isError, true);
+    assert.match(symNamed.content[0].text, /escapes workspace root/i);
+
+    const symAbs = handleToolCall(wsA, '.', 'sip_extract', { target: path.join(wsB, 'docs', 'link.md'), level: 3 }, 'all', opts);
+    assert.equal(symAbs.isError, true);
+    assert.match(symAbs.content[0].text, /escapes workspace root/i);
+
+    // Ambiguous basename rejected; full path succeeds
+    const dupOpts = { allowedRoots: [{ path: dupParent1 }, { path: dupParent2 }] };
+    const amb = handleToolCall(dupParent1, '.', 'sip_index', { root: 'shared-app' }, 'all', dupOpts);
+    assert.equal(amb.isError, true);
+    assert.match(amb.content[0].text, /Ambiguous root/i);
+
+    const disamb = handleToolCall(dupParent1, '.', 'sip_index', { root: dupParent2 }, 'all', dupOpts);
+    assert.equal(Boolean(disamb.isError), false);
+    assert.match(disamb.content[0].text, /two\.ts/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('MCP STDIO server supports multi-root roots/list switching and notifications/roots/list_changed', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tokensip-mcp-multi-'));
+  const emptyCwd = path.join(base, 'empty-cwd');
+  const wsA = path.join(base, 'workspace-a');
+  const wsB = path.join(base, 'workspace-b');
+  const outside = path.join(base, 'outside-dir');
+  fs.mkdirSync(emptyCwd, { recursive: true });
+  fs.mkdirSync(path.join(wsA, 'src'), { recursive: true });
+  fs.mkdirSync(path.join(wsB, 'src'), { recursive: true });
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(wsA, 'src', 'only-a.ts'), 'export function onlyA() { return 1; }\n');
+  fs.writeFileSync(path.join(wsB, 'src', 'only-b.ts'), 'export function onlyB() { return 2; }\n');
+  fs.writeFileSync(path.join(outside, 'secret.ts'), 'export function secret() { return 3; }\n');
+
+  const child = spawn(process.execPath, [BIN_PATH, 'mcp', '--dir', '.', '--scope', 'all'], {
+    cwd: emptyCwd,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let buf = '';
+  let currentRoots = [
+    { uri: `file://${wsA}`, name: 'workspace-a' },
+    { uri: `file://${wsB}`, name: 'workspace-b' },
+  ];
+  let rootsReplies = 0;
+  const rootsWaiters = [];
+  const byId = new Map();
+
+  child.stdout.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) !== -1) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      if (msg.method === 'roots/list' && msg.id !== undefined) {
+        child.stdin.write(`${JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { roots: currentRoots },
+        })}\n`);
+        rootsReplies += 1;
+        while (rootsWaiters.length > 0) rootsWaiters.shift()();
+        continue;
+      }
+      if (msg.id !== undefined && byId.has(msg.id)) {
+        byId.get(msg.id)(msg);
+        byId.delete(msg.id);
+      }
+    }
+  });
+
+  const waitForNextRoots = () => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error('timeout waiting for roots/list')), 5000);
+    rootsWaiters.push(() => { clearTimeout(t); resolve(); });
+  });
+  const call = (id, method, params = {}) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`timeout ${method}`)), 5000);
+    byId.set(id, (m) => { clearTimeout(t); resolve(m); });
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+  });
+
+  try {
+    await call(1, 'initialize', { protocolVersion: '2024-11-05', capabilities: { roots: { listChanged: true } } });
+    const firstRoots = waitForNextRoots();
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+    await firstRoots;
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Default index -> workspace-a with hint pointing to workspace-b
+    const idxA = await call(2, 'tools/call', { name: 'sip_index', arguments: {} });
+    assert.equal(Boolean(idxA.result?.isError), false);
+    assert.match(idxA.result.content[0].text, /only-a\.ts/);
+    assert.match(idxA.result.content[0].text, /workspace-b/);
+
+    // Switch to workspace-b via root name
+    const idxB = await call(3, 'tools/call', { name: 'sip_index', arguments: { root: 'workspace-b' } });
+    assert.equal(Boolean(idxB.result?.isError), false);
+    assert.match(idxB.result.content[0].text, /only-b\.ts/);
+    assert.doesNotMatch(idxB.result.content[0].text, /only-a\.ts/);
+
+    const packB = await call(4, 'tools/call', { name: 'sip_pack', arguments: { root: 'workspace-b', target: 'src/only-b.ts' } });
+    assert.equal(Boolean(packB.result?.isError), false);
+    assert.match(packB.result.content[0].text, /onlyB/);
+
+    // Unauthorized root rejected
+    const denied = await call(5, 'tools/call', { name: 'sip_index', arguments: { root: outside } });
+    assert.equal(denied.result?.isError, true);
+    assert.match(denied.result.content[0].text, /Root not allowed/i);
+
+    // Update roots to workspace-b only via notifications/roots/list_changed
+    currentRoots = [{ uri: `file://${wsB}`, name: 'workspace-b' }];
+    const secondRoots = waitForNextRoots();
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/roots/list_changed' })}\n`);
+    await secondRoots;
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.ok(rootsReplies >= 2);
+    const idxAfter = await call(6, 'tools/call', { name: 'sip_index', arguments: {} });
+    assert.equal(Boolean(idxAfter.result?.isError), false);
+    assert.match(idxAfter.result.content[0].text, /only-b\.ts/);
+    assert.doesNotMatch(idxAfter.result.content[0].text, /\[workspace:/);
+
+    const oldDenied = await call(7, 'tools/call', { name: 'sip_index', arguments: { root: 'workspace-a' } });
+    assert.equal(oldDenied.result?.isError, true);
+    assert.match(oldDenied.result.content[0].text, /Root not allowed/i);
+  } finally {
+    child.kill('SIGTERM');
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});

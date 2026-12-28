@@ -9,7 +9,7 @@ license: Apache-2.0
 Follow this disciplined reading workflow to cut token usage by 88–99% without losing accuracy:
 
 ## 1. Sip Before Gulping (`L0 -> L1 -> L2 -> L3`)
-1. **L0 — Locate first:** Before opening full files, call `sip_index()` (or `sip_search({ query })`).
+1. **L0 — Locate first:** Before opening full files, call `sip_index()` (or `sip_search({ query })`). When multiple workspaces are open, pass `root: "<workspace>"` (or see the workspace hint in `sip_index`).
 2. **L1 — Read structure:** Call `sip_pack({ target })` to inspect a Markdown semantic pack or bodyless code/SQL/JSON skeleton with line ranges.
 3. **L2 — Zoom into exact logic:** Call `sip_extract({ target, section, level: 2 })` for one `#heading`, function, class, SQL object, JSON dot-path, or line range (e.g. `"L10-L50"`).
 4. **L3 — Full verbatim only when needed:** Call `sip_extract({ target, level: 3 })` (or read the raw file) **only** when editing that file, verifying exact source lines, or skipping `L1`/`L2` on short files (`<100` lines) / known edit targets to avoid an extra tool round-trip.
