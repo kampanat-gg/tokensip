@@ -31,7 +31,7 @@ Always runs in the active workspace directory with zero MCP daemon or config.
 2. **L1 — Structure (batchable):** `node "$SCRIPT" pack f1 f2 f3` for Markdown packs or bodyless code/SQL/JSON/YAML/TOML skeletons with line ranges.
 3. **L2 — Exact slice (batchable):** `node "$SCRIPT" extract "f1#symbol" "f2#L10-L50"` in a single command to save round-trips.
 4. **L3 — Full file:** `node "$SCRIPT" extract <path> --level 3` (or read raw file) **only** when editing, verifying exact lines, or bypassing `L1`/`L2` on short files (`<100` lines) / known edit targets.
-5. **Budget cap:** Add `--budget <tok>` to `index`, `find`, `pack`, or `extract` to prevent unexpectedly large output from flooding context.
+5. **Budget safety cap:** Add `--budget 1500` (or `2000`) to `index` / `find` on large repos to prevent runaway output; avoid tight budgets when extracting code you are about to edit.
 
 ## 2. Output Sipping (Save 3–5× Pricier Output Tokens)
 Output tokens cost more than input tokens AND compound back into input on every later turn:

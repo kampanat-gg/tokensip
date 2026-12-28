@@ -27,9 +27,11 @@ git clone --depth 1 https://github.com/kampanat-gg/tokensip.git .agents/skills/t
 ## Capabilities
 
 - **L0 repo map (`index`)**: 1-line stubs with symbols and line counts; automatically rolls up by folder above 80 active files.
-- **L1 skeleton / pack (`pack`)**: bodyless code signatures, classes, SQL objects, JSON/YAML/TOML key outlines, or verbatim `<!-- tokensip:pack -->` Markdown blocks.
-- **L2 exact slice (`extract`)**: exact `#heading`, symbol name, SQL object, JSON dot-path, or `L10-L50` line range.
+- **L1 skeleton / pack (`pack <path...>`)**: batchable bodyless code signatures, classes, SQL objects, JSON/YAML/TOML key outlines, or verbatim `<!-- tokensip:pack -->` Markdown blocks.
+- **L2 exact slice (`extract <target...>`)**: batchable exact `#heading`, symbol name, SQL object, JSON dot-path, or `L10-L50` line range.
 - **L3 full file (`extract --level 3`)**: lossless full file loaded only when editing or verifying exact lines.
+- **Budget safety cap (`--budget <tok>`)**: caps oversized output on `index` / `find` / `pack` / `extract` (recommended `1500–2000` tok for discovery).
+- **Output Sipping (round-trip savings)**: batch reads in 1 call, cite `path:L10-L30` instead of echoing code, use targeted edits, and keep subagent handoffs compact (`<= 200` tok: `GOAL / FINDINGS / SRC / NEXT`).
 - **Local BM25 search (`find`)**: deterministic, Unicode/Thai-aware search with zero LLM tokens or embeddings; hides `status: deprecated|superseded|archived` docs by default.
 - **Doc lifecycle & drift check (`check`)**: validates `SRC:` references, pack bloat (`>250` tokens), doc TTL staleness, and references to superseded docs.
 - **Token ROI stats (`stats`)**: local numeric-only tracker stored in `.tokensip/stats.json` separating 1:1 direct file reads from discovery calls.
@@ -39,8 +41,8 @@ git clone --depth 1 https://github.com/kampanat-gg/tokensip.git .agents/skills/t
 - `/tokensip` (or `/tokensip <task>`): Run `index --dir .` first, then apply the `L0 -> L1 -> L2 -> L3` workflow.
 - `/tokensip index [dir]`: Map the repo or zoom into a subfolder.
 - `/tokensip find <query>`: Run local BM25 search and return `L1` packs/skeletons.
-- `/tokensip pack <path>`: Read `L1` skeleton or Markdown pack.
-- `/tokensip extract <path#section|symbol|json.path|L10-L50>`: Read exact `L2` slice.
+- `/tokensip pack <path...>`: Read `L1` skeleton(s) or Markdown pack(s) in 1 call.
+- `/tokensip extract <target...>`: Read exact `L2` slice(s) (`path#section|symbol|json.path|L10-L50`) in 1 call.
 - `/tokensip stats`: Show local token savings report.
 - `/tokensip check [dir]`: Run CI pack and doc drift checks.
 

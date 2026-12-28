@@ -688,7 +688,7 @@ export function formatDirectoryRollup(items, { depth = 2 } = {}) {
   const rows = [...buckets.values()]
     .sort((a, b) => a.dir.localeCompare(b.dir))
     .map((b) => `${b.dir} | ${b.files} file${b.files === 1 ? '' : 's'} | ~${b.tok.toLocaleString()} tok | ${[...b.langs].sort().join(', ')}`);
-  rows.push('', `(Rollup for ${items.length} files — zoom in with dir="<folder>" or search with sip_search(query))`);
+  rows.push('', `(Rollup for ${items.length} files — zoom in with --dir <folder> or search with find "<query>")`);
   return rows.join('\n');
 }
 
