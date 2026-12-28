@@ -20,7 +20,7 @@ const ANTIGRAVITY_STEERING_RULES = `# tokensip Context Steering
 
 - Every agent and subagent must call \`sip_index\` (use \`dir\` to zoom in) or \`sip_search\` before opening full files.
 - Read \`sip_pack\` (L1) for structure and \`sip_extract(level=2)\` (L2) for exact sections, symbols, or \`L10-L50\` line ranges.
-- Only call \`sip_extract(level=3)\` or read the raw file when editing or verifying exact lines.
+- Only call \`sip_extract(level=3)\` or read the raw file when editing, verifying exact lines, or for short files (\`<100\` lines) / known edit targets.
 `;
 
 function isRealDir(absPath) {

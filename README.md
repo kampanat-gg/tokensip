@@ -4,11 +4,36 @@
 
 `tokensip` is a zero-dependency local MCP server and CLI that serves **L0 maps → L1 skeletons → L2 exact symbols**, loading full L3 files only when editing.
 
-[npm](https://www.npmjs.com/package/tokensip) · Node >= 18 · 0 dependencies · Apache-2.0
+[![npm version](https://img.shields.io/npm/v/tokensip)](https://www.npmjs.com/package/tokensip)
+[![CI](https://github.com/kampanat-gg/tokensip/actions/workflows/ci.yml/badge.svg)](https://github.com/kampanat-gg/tokensip/actions/workflows/ci.yml)
+[![Node >= 18](https://img.shields.io/node/v/tokensip)](https://www.npmjs.com/package/tokensip)
+[![0 dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](https://www.npmjs.com/package/tokensip)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 
 ![pstack × tokensip — -93% context loaded](https://raw.githubusercontent.com/kampanat-gg/tokensip/main/docs/hero.png)
 
 ## Try It in 10 Seconds
+
+### Preview your repo first
+
+See the `L0` repo map right away without touching your MCP config:
+
+```bash
+npx -y tokensip index --dir . --scope code
+```
+
+Example output on `tokensip`'s own `src/` files:
+
+```text
+src/check.mjs | js | 103L | sym: runCheck, formatCheckReport…
+src/code-parser.mjs | js | 973L | sym: isCodeFile, parseJsTs, parsePython, parseSql, parseJson…
+src/engine.mjs | js | 902L | sym: loadIgnoreMatcher, extractLineRange, assertInsideRoot, atomicWriteSafe, estimateTokens…
+src/init.mjs | js | 184L | sym: runInit…
+src/mcp.mjs | js | 466L | sym: handleToolCall, resolveMcpRoot, startMcpServer…
+src/stats.mjs | js | 137L | sym: readStats, recordSavings, computeSummary, formatStatsReport…
+```
+
+### Connect to your coding agent
 
 ```bash
 npx -y tokensip init --dir .
@@ -39,9 +64,16 @@ All configs run the same local STDIO server (and auto-track workspace folders vi
 
 Restart or reload your MCP client after setup.
 
+## Why `tokensip`?
+
+- **0 LLM tokens & 0 embeddings to index** — deterministic parsers + local BM25, no vector DB or API keys.
+- **0 runtime dependencies** — fast `npx` startup on Node >= 18, 100% offline/local.
+- **Lossless escalation** — `L0` repo map → `L1` bodyless skeleton → `L2` exact symbol/heading/line-range → `L3` full file only when editing.
+- **Docs + Code + Data** — Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, TOML, plus Unicode/Thai-aware BM25 search.
+
 ## Why It Works: Before vs. After
 
-On a 4-subagent loop (`pstack` / `gstack` style) measured against `tokensip`'s own codebase (`npm run bench`, Suite C):
+On a 4-subagent coding loop (Explorer → Designer → Builder → Verifier, `pstack` / `gstack` style) measured against `tokensip`'s own codebase (`npm run bench`, Suite C):
 
 | Subagent | `tokensip` Strategy | `read_file` | With `tokensip` | Saved |
 | :--- | :--- | ---: | ---: | ---: |
@@ -85,7 +117,7 @@ Tools only save context when agents use them first. Paste these 3 lines into `CL
 ```markdown
 - Every agent and subagent must call `sip_index` (use `dir` to zoom in) or `sip_search` before opening files.
 - Read `sip_pack` (L1) for structure and `sip_extract(level=2)` (L2) for exact sections, symbols, or `L10-L50` ranges.
-- Only call `sip_extract(level=3)` or read the raw file when editing or verifying exact lines.
+- Only call `sip_extract(level=3)` or read the raw file when editing, verifying exact lines, or for short files (`<100` lines) / known edit targets.
 ```
 
 ## Supported Formats
