@@ -1,12 +1,21 @@
 ---
 name: tokensip
-description: Progressive 4-level semantic context compression CLI workflow (L0 index -> L1 pack/skeleton -> L2 section/symbol/line-range -> L3 full file) for Markdown docs, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML. Use before reading large or unfamiliar files to save tokens and avoid early /compact.
+description: Progressive 4-level semantic context compression CLI workflow (L0 index -> L1 pack/skeleton -> L2 section/symbol/line-range -> L3 full file) for Markdown docs, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML. Triggered by /tokensip (e.g. /tokensip, /tokensip index, /tokensip find <query>, /tokensip pack <path>, /tokensip extract <target>, /tokensip stats, /tokensip check) or before reading large or unfamiliar files to save tokens and avoid early /compact.
 license: Apache-2.0
 ---
 
 # tokensip — Sip Tokens, Don't Gulp Them
 
 Run `tokensip` directly if installed globally (`npm i -g tokensip`), otherwise prefix commands with `npx -y tokensip`. Because the CLI runs in the active shell directory, it always targets the current project automatically with zero MCP setup.
+
+## Slash Command Shortcuts (`/tokensip`)
+- `/tokensip` (or `/tokensip <task>`) → Run `tokensip index --dir .` first, then follow the `L0 -> L1 -> L2 -> L3` workflow for the request.
+- `/tokensip index [dir]` → `tokensip index --dir <dir or .>`
+- `/tokensip find <query>` → `tokensip find "<query>" --level 1 --top 5`
+- `/tokensip pack <path>` → `tokensip pack <path>`
+- `/tokensip extract <path#section|symbol|json.path|L10-L50>` → `tokensip extract "<arg>"`
+- `/tokensip stats` → `tokensip stats`
+- `/tokensip check [dir]` → `tokensip check --dir <dir or docs> --ttl 180 --strict`
 
 ## 1. Sip Before Gulping (`L0 -> L1 -> L2 -> L3`)
 1. **L0 — Locate first:** Run `tokensip index --dir .` or `tokensip find "<query>" --level 0 --top 5`. Above `80` active files, `tokensip index` returns an automatic folder rollup — zoom into a subfolder with `tokensip index --dir <folder>` (or `--scope docs|code`) instead of passing `--flat`.

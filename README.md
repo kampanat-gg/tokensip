@@ -38,6 +38,20 @@ Or copy [`SKILL.md`](./SKILL.md) manually:
 | **Claude Code** | `.claude/skills/tokensip/SKILL.md` |
 | **Cursor** | `.cursor/skills/tokensip/SKILL.md` |
 
+### Trigger with `/tokensip`
+
+Once the Skill is added, invoke it directly with `/tokensip`:
+
+```text
+/tokensip                                      # L0 map + progressive L0→L3 workflow
+/tokensip index [dir]                          # zoom into a folder
+/tokensip find <query>                         # BM25 search (L1 packs/skeletons)
+/tokensip pack <path>                          # L1 skeleton or Markdown pack
+/tokensip extract <path#symbol|L10-L50>        # L2 exact slice
+/tokensip stats                                # local token savings report
+/tokensip check [dir]                          # CI pack/doc drift check
+```
+
 ### Preview your repo first
 
 See the `L0` repo map right away without changing any config:
