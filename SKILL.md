@@ -1,26 +1,20 @@
 ---
 name: tokensip
-description: Progressive 4-level semantic context compression workflow (L0 index -> L1 pack/skeleton -> L2 section/symbol/line-range -> L3 verbatim) using the tokensip MCP server or CLI for Markdown docs, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML.
+description: Progressive 4-level semantic context compression CLI workflow (L0 index -> L1 pack/skeleton -> L2 section/symbol/line-range -> L3 full file) for Markdown docs, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, and TOML. Use before reading large or unfamiliar files to save tokens and avoid early /compact.
 license: Apache-2.0
 ---
 
 # tokensip — Sip Tokens, Don't Gulp Them
 
-Follow this disciplined reading workflow to cut token usage by 88–99% without losing accuracy:
+Run `tokensip` directly if installed globally (`npm i -g tokensip`), otherwise prefix commands with `npx -y tokensip`. Because the CLI runs in the active shell directory, it always targets the current project automatically with zero MCP setup.
 
 ## 1. Sip Before Gulping (`L0 -> L1 -> L2 -> L3`)
-1. **L0 — Locate first:** Before opening full files, call `sip_index()` (or `sip_search({ query })`). When multiple workspaces are open, pass `root: "<workspace>"` (or see the workspace hint in `sip_index`).
-2. **L1 — Read structure:** Call `sip_pack({ target })` to inspect a Markdown semantic pack or bodyless code/SQL/JSON skeleton with line ranges.
-3. **L2 — Zoom into exact logic:** Call `sip_extract({ target, section, level: 2 })` for one `#heading`, function, class, SQL object, JSON dot-path, or line range (e.g. `"L10-L50"`).
-4. **L3 — Full verbatim only when needed:** Call `sip_extract({ target, level: 3 })` (or read the raw file) **only** when editing that file, verifying exact source lines, or skipping `L1`/`L2` on short files (`<100` lines) / known edit targets to avoid an extra tool round-trip.
+1. **L0 — Locate first:** Run `tokensip index --dir .` or `tokensip find "<query>" --level 0 --top 5`. Above `80` active files, `tokensip index` returns an automatic folder rollup — zoom into a subfolder with `tokensip index --dir <folder>` (or `--scope docs|code`) instead of passing `--flat`.
+2. **L1 — Read structure:** Run `tokensip pack <path>` for a Markdown semantic pack or bodyless code/SQL/JSON/YAML/TOML skeleton with line ranges.
+3. **L2 — Zoom into exact logic:** Run `tokensip extract "<path>#<heading|symbol|json.path|L10-L50>"` (e.g. `tokensip extract "src/engine.mjs#bm25Search"`, `tokensip extract "docs/spec.md#L10-L50"`).
+4. **L3 — Full verbatim only when needed:** Run `tokensip extract <path> --level 3` (or read the raw file) **only** when editing that file, verifying exact lines, or skipping `L1`/`L2` on short files (`<100` lines) / known edit targets to avoid an extra command round-trip.
 
-## 2. Large Repo Zoom-In (`>80` active files)
-- When `sip_index()` returns an automatic directory rollup, do **not** immediately pass `flat: true`.
-- Zoom into the relevant subfolder with `sip_index({ dir: "<folder>" })` (or filter with `scope: "docs" | "code"`).
-
-## 3. CLI Fallback (When MCP Is Not Connected)
-If `sip_*` MCP tools are unavailable in this session, run the local CLI instead:
-- `tokensip init [--dir .] [--scope all|docs|code] [--no-mcp]`
+## 2. Command Reference
 - `tokensip index [--dir <folder>] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]`
 - `tokensip find "<query>" [--dir <folder>] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--include-deprecated] [--json]`
 - `tokensip pack <path> [--dir <folder>] [--json]`
@@ -28,8 +22,10 @@ If `sip_*` MCP tools are unavailable in this session, run the local CLI instead:
 - `tokensip stats [--json]`
 - `tokensip check [--dir docs] [--ttl 180] [--strict]`
 
-## 4. Keep Packs & Lifecycle Clean
+## 3. Keep Packs & Lifecycle Clean
 - When changing a major contract, rule, or architecture spec, update its `<!-- tokensip:pack ... -->` block (keep it concise, `<= 250` tokens).
 - Mark replaced specs with `status: superseded` or `status: deprecated` in YAML frontmatter so they stop polluting search recall.
 - Before shipping, run `tokensip check --dir docs --ttl 180 --strict` to catch broken `SRC:` refs, bloated packs, or stale docs.
 - Never bypass root boundaries; all paths stay relative to the workspace root.
+
+> If a session already has `sip_*` MCP tools connected, they map 1:1 to the CLI commands above (`sip_index`, `sip_search`, `sip_pack`, `sip_extract`, `sip_stats`).
