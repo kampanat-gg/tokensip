@@ -34,11 +34,19 @@ function estTok(text) {
   return Math.max(0, Math.ceil(String(text || '').length / 4));
 }
 
+const CONTROL_KW = new Set([
+  'if', 'else', 'for', 'while', 'switch', 'catch', 'with', 'return', 'throw',
+  'new', 'typeof', 'delete', 'void', 'case', 'do', 'try', 'finally', 'yield',
+  'await', 'super', 'import',
+]);
+
 function scanJsLine(line, st, isJsx = false) {
   let i = 0;
   let openDelta = 0;
   let closeDelta = 0;
   const braceEvents = [];
+  const targetDepth = st.targetDepth || 0;
+  const targetParen = st.targetParen || 0;
   let prevNonSpace = '';
   let prevIdent = '';
   let curIdent = '';
@@ -58,7 +66,7 @@ function scanJsLine(line, st, isJsx = false) {
     if (st.quote) {
       if (ch === '\\') { i += 2; continue; }
       if (st.quote === '`' && ch === '$' && next === '{') {
-        st.tplStack.push({ depth: st.depth, parenDepth: st.parenDepth });
+        st.tplStack.push({ depth: st.depth, parenDepth: st.parenDepth, bracketDepth: st.bracketDepth });
         st.quote = null;
         st.depth += 1;
         openDelta += 1;
@@ -108,9 +116,13 @@ function scanJsLine(line, st, isJsx = false) {
       st.parenDepth += 1;
     } else if (ch === ')') {
       st.parenDepth = Math.max(0, st.parenDepth - 1);
-      if (st.parenDepth === 0) st.seenParenClose = true;
+      if (st.parenDepth === targetParen) st.seenParenClose = true;
+    } else if (ch === '[') {
+      st.bracketDepth += 1;
+    } else if (ch === ']') {
+      st.bracketDepth = Math.max(0, st.bracketDepth - 1);
     } else if (ch === '=' && next === '>') {
-      if (st.parenDepth === 0 && st.depth === 0) st.seenArrow = true;
+      if (st.parenDepth === targetParen && st.depth === targetDepth) st.seenArrow = true;
       prevNonSpace = '>';
       prevIdent = '';
       i += 2; continue;
@@ -130,6 +142,7 @@ function scanJsLine(line, st, isJsx = false) {
         st.tplStack.pop();
         st.depth -= 1;
         st.parenDepth = top.parenDepth;
+        st.bracketDepth = top.bracketDepth;
         closeDelta += 1;
         st.quote = '`';
         i += 1; continue;
@@ -152,15 +165,201 @@ function cleanSig(line) {
   return line.trim().replace(/\s*\{\s*$/, '').replace(/\s*=>\s*\{\s*$/, ' => …').replace(/;$/, '').trim();
 }
 
+const JS_DECL_RE = /^(export\s+(?:default\s+)?)?(?:(async\s+)?function\*?(?:\s+([A-Za-z_$][\w$]*))?|(abstract\s+)?class(?:\s+([A-Za-z_$][\w$]*))?|interface\s+([A-Za-z_$][\w$]*)|type\s+([A-Za-z_$][\w$]*)|const\s+enum\s+([A-Za-z_$][\w$]*)|enum\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b))/;
+const JS_EXPORT_VAL_RE = /^export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=/;
+const JS_OBJ_METHOD_RE = /^(?:async\s+)?(?:\*\s*)?([A-Za-z_$][\w$]*)\s*\(/;
+const JS_OBJ_PROP_FN_RE = /^([A-Za-z_$][\w$]*)\s*:\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)/;
+const JS_REG_CALL_RE = /^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)+)\s*\(\s*['"]([^'"]+)['"]/;
+
+function parseJsTsWrapped(lines, isJsx) {
+  const symbols = [];
+  const st = { depth: 0, parenDepth: 0, bracketDepth: 0, seenParenClose: false, seenArrow: false, inBlock: false, quote: null, tplStack: [], targetDepth: 1, targetParen: 0 };
+  let active = null;
+  let wrapperParenDepth = 0;
+  let wrapperBracketDepth = 0;
+  let inWrapper = false;
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const raw = lines[idx];
+    const lineNo = idx + 1;
+    const trimmed = raw.trim();
+    const depthBefore = st.depth;
+    const parenBefore = st.parenDepth;
+    const bracketBefore = st.bracketDepth;
+    const inCommentOrStr = st.inBlock || Boolean(st.quote);
+
+    if (!inCommentOrStr && inWrapper && !active && depthBefore === 1 && parenBefore === wrapperParenDepth && bracketBefore === wrapperBracketDepth) {
+      let candidate = null;
+      const dm = trimmed.match(JS_DECL_RE);
+      if (dm) {
+        const isFn = /\bfunction\b/.test(trimmed.slice(0, trimmed.indexOf('(') >= 0 ? trimmed.indexOf('(') : trimmed.length));
+        const isCls = Boolean(/^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\b/.test(trimmed));
+        const name = dm[3] || dm[5] || dm[6] || dm[7] || dm[8] || dm[9] || dm[10] || null;
+        if (name) {
+          const kind = (dm[3] || isFn) ? 'function'
+            : (dm[5] || isCls) ? 'class'
+              : dm[6] ? 'interface'
+                : dm[7] ? 'type'
+                  : (dm[8] || dm[9]) ? 'enum'
+                    : 'const';
+          const needsParenOrArrow = (kind === 'function' || (kind === 'const' && trimmed.includes('=>') && !/=\s*(?:async\s+)?function\b/.test(trimmed)));
+          candidate = { name, kind, exported: Boolean(dm[1]), signature: cleanSig(raw), startLine: lineNo, endLine: lineNo, waitOpen: true, needsParenOrArrow, discardIfNoBody: false };
+        }
+      } else {
+        const pm = trimmed.match(JS_OBJ_PROP_FN_RE);
+        if (pm) {
+          const isFnVal = /:\s*(?:async\s+)?function\b/.test(trimmed);
+          candidate = { name: pm[1], kind: 'method', exported: false, signature: cleanSig(raw), startLine: lineNo, endLine: lineNo, waitOpen: true, needsParenOrArrow: !isFnVal, discardIfNoBody: false };
+        } else {
+          const mm = trimmed.match(JS_OBJ_METHOD_RE);
+          if (mm && !CONTROL_KW.has(mm[1])) {
+            candidate = { name: mm[1], kind: 'method', exported: false, signature: cleanSig(raw), startLine: lineNo, endLine: lineNo, waitOpen: true, needsParenOrArrow: true, discardIfNoBody: true };
+          }
+        }
+      }
+
+      if (candidate) {
+        st.seenParenClose = false;
+        st.seenArrow = false;
+        st.targetDepth = 1;
+        st.targetParen = wrapperParenDepth;
+        const { braceEvents } = scanJsLine(raw, st, isJsx);
+        const isBodyOpen = (e) => (
+          e.type === 'open'
+          && e.depthBefore === 1
+          && (e.parenDepth === wrapperParenDepth ? (!candidate.needsParenOrArrow || e.seenParenClose || e.seenArrow) : e.seenArrow)
+        );
+        const bodyOpen = braceEvents.find(isBodyOpen);
+        const bodyOpenIdx = bodyOpen ? braceEvents.indexOf(bodyOpen) : -1;
+        const closedSameLine = bodyOpen && braceEvents.some((e, i) => i > bodyOpenIdx && e.type === 'close' && e.depthAfter <= 1);
+
+        if (candidate.discardIfNoBody && !bodyOpen && st.parenDepth === wrapperParenDepth) {
+          // Plain function call inside wrapper (e.g. `helper(a, b);`) — skip
+          continue;
+        }
+        if (bodyOpen && !closedSameLine && st.depth > 1) {
+          candidate.waitOpen = false;
+          active = candidate;
+          symbols.push(candidate);
+        } else if (bodyOpen && closedSameLine) {
+          candidate.endLine = lineNo;
+          symbols.push(candidate);
+        } else if (!candidate.discardIfNoBody && !bodyOpen && /[,;]\s*$/.test(trimmed) && st.parenDepth === wrapperParenDepth && st.depth === 1) {
+          candidate.endLine = lineNo;
+          symbols.push(candidate);
+        } else if (!candidate.discardIfNoBody && candidate.kind === 'const' && st.parenDepth === wrapperParenDepth && st.depth === 1 && /=>\s*[^\s({]/.test(trimmed) && !/[+\-*/%&|^?:,(]\s*$/.test(trimmed)) {
+          candidate.endLine = lineNo;
+          symbols.push(candidate);
+        } else {
+          candidate.waitOpen = true;
+          active = candidate;
+          symbols.push(candidate);
+        }
+        continue;
+      }
+    }
+
+    const { braceEvents } = scanJsLine(raw, st, isJsx);
+    if (!inWrapper && depthBefore === 0 && st.depth >= 1) {
+      const openZero = braceEvents.find((e) => e.type === 'open' && e.depthBefore === 0);
+      if (openZero) {
+        inWrapper = true;
+        wrapperParenDepth = openZero.parenDepth;
+        wrapperBracketDepth = st.bracketDepth;
+        st.targetParen = wrapperParenDepth;
+      }
+    } else if (inWrapper && st.depth === 0) {
+      if (active) {
+        if (active.discardIfNoBody && active.waitOpen) {
+          const idxSym = symbols.indexOf(active);
+          if (idxSym >= 0) symbols.splice(idxSym, 1);
+        } else {
+          active.endLine = lineNo;
+        }
+        active = null;
+      }
+      inWrapper = false;
+      continue;
+    }
+
+    if (active) {
+      if (active.waitOpen) {
+        const bodyOpen = braceEvents.find((e) => (
+          e.type === 'open'
+          && e.depthBefore === 1
+          && (e.parenDepth === wrapperParenDepth ? (!active.needsParenOrArrow || e.seenParenClose || e.seenArrow) : e.seenArrow)
+        ));
+        if (bodyOpen) {
+          active.waitOpen = false;
+          const bodyOpenIdx = braceEvents.indexOf(bodyOpen);
+          const closedSameLine = braceEvents.some((e, i) => i > bodyOpenIdx && e.type === 'close' && e.depthAfter <= 1);
+          if (closedSameLine && st.depth <= 1) {
+            active.endLine = lineNo;
+            active = null;
+            continue;
+          }
+        } else if (active.discardIfNoBody && st.parenDepth === wrapperParenDepth && st.depth === 1) {
+          const idxSym = symbols.indexOf(active);
+          if (idxSym >= 0) symbols.splice(idxSym, 1);
+          active = null;
+          continue;
+        }
+      }
+      if (!active.waitOpen && st.depth <= 1 && braceEvents.some((e) => e.type === 'close')) {
+        active.endLine = lineNo;
+        active = null;
+      }
+    }
+  }
+  if (active) {
+    if (active.discardIfNoBody && active.waitOpen) {
+      const idxSym = symbols.indexOf(active);
+      if (idxSym >= 0) symbols.splice(idxSym, 1);
+    } else {
+      active.endLine = lines.length;
+    }
+  }
+  for (const s of symbols) { delete s.waitOpen; delete s.needsParenOrArrow; delete s.discardIfNoBody; }
+  return symbols;
+}
+
+function parseJsTsRegistrations(lines, isJsx) {
+  const symbols = [];
+  const st = { depth: 0, parenDepth: 0, bracketDepth: 0, seenParenClose: false, seenArrow: false, inBlock: false, quote: null, tplStack: [] };
+  let active = null;
+  for (let idx = 0; idx < lines.length; idx++) {
+    const raw = lines[idx];
+    const lineNo = idx + 1;
+    const trimmed = raw.trim();
+    const depthBefore = st.depth;
+    const inCommentOrStr = st.inBlock || Boolean(st.quote);
+    if (!inCommentOrStr && !active && depthBefore === 0 && st.parenDepth === 0 && st.bracketDepth === 0) {
+      const rm = trimmed.match(JS_REG_CALL_RE);
+      if (rm) {
+        const sym = { name: rm[2], kind: 'const', exported: false, signature: cleanSig(raw), startLine: lineNo, endLine: lineNo };
+        scanJsLine(raw, st, isJsx);
+        if (st.depth > 0 || st.parenDepth > 0 || st.bracketDepth > 0) active = sym;
+        symbols.push(sym);
+        continue;
+      }
+    }
+    scanJsLine(raw, st, isJsx);
+    if (active && !st.inBlock && !st.quote && st.depth === 0 && st.parenDepth === 0 && st.bracketDepth === 0) {
+      active.endLine = lineNo;
+      active = null;
+    }
+  }
+  if (active) active.endLine = lines.length;
+  return symbols;
+}
+
 export function parseJsTs(content, { isJsx = false } = {}) {
   const lines = String(content || '').split(/\r?\n/);
   const imports = [];
   const symbols = [];
-  const st = { depth: 0, parenDepth: 0, seenParenClose: false, seenArrow: false, inBlock: false, quote: null, tplStack: [] };
+  const st = { depth: 0, parenDepth: 0, bracketDepth: 0, seenParenClose: false, seenArrow: false, inBlock: false, quote: null, tplStack: [], targetDepth: 0, targetParen: 0 };
   let active = null;
   let inImport = false;
-
-  const DECL_RE = /^(export\s+(?:default\s+)?)?(?:(async\s+)?function\*?(?:\s+([A-Za-z_$][\w$]*))?|(abstract\s+)?class(?:\s+([A-Za-z_$][\w$]*))?|interface\s+([A-Za-z_$][\w$]*)|type\s+([A-Za-z_$][\w$]*)|const\s+enum\s+([A-Za-z_$][\w$]*)|enum\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:<[^>]*>\s*)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b))/;
 
   for (let idx = 0; idx < lines.length; idx++) {
     const raw = lines[idx];
@@ -176,7 +375,7 @@ export function parseJsTs(content, { isJsx = false } = {}) {
       continue;
     }
 
-    if (!inCommentOrStr && depthBefore === 0 && st.parenDepth === 0) {
+    if (!inCommentOrStr && depthBefore === 0 && st.parenDepth === 0 && st.bracketDepth === 0) {
       if (/^import\b/.test(trimmed)) {
         const impM = trimmed.match(/^import\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/);
         if (impM) imports.push(impM[1]);
@@ -185,7 +384,7 @@ export function parseJsTs(content, { isJsx = false } = {}) {
         continue;
       }
 
-      const dm = trimmed.match(DECL_RE);
+      const dm = trimmed.match(JS_DECL_RE);
       if (dm) {
         const exported = Boolean(dm[1]);
         const isDefault = Boolean(dm[1] && /\bdefault\b/.test(dm[1]));
@@ -241,10 +440,39 @@ export function parseJsTs(content, { isJsx = false } = {}) {
           continue;
         }
       }
+
+      const evm = trimmed.match(JS_EXPORT_VAL_RE);
+      if (evm) {
+        const sym = { name: evm[1], kind: 'const', exported: true, signature: cleanSig(raw), startLine: lineNo, endLine: lineNo, waitOpen: false, trackBalanced: true };
+        scanJsLine(raw, st, isJsx);
+        if (st.depth > 0 || st.parenDepth > 0 || st.bracketDepth > 0) {
+          active = sym;
+        } else if (!/;\s*$/.test(trimmed) && /[=([{,?:]\s*$/.test(trimmed)) {
+          sym.waitOpen = true;
+          active = sym;
+        }
+        symbols.push(sym);
+        continue;
+      }
     }
 
     const { braceEvents } = scanJsLine(raw, st, isJsx);
     if (active) {
+      if (active.trackBalanced) {
+        if (active.waitOpen) {
+          if (st.depth > 0 || st.parenDepth > 0 || st.bracketDepth > 0) {
+            active.waitOpen = false;
+          } else if (trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('/*') && !/[=([{,?:]\s*$/.test(trimmed)) {
+            active.endLine = lineNo;
+            active = null;
+          }
+        }
+        if (active && !active.waitOpen && !st.inBlock && !st.quote && st.depth === 0 && st.parenDepth === 0 && st.bracketDepth === 0) {
+          active.endLine = lineNo;
+          active = null;
+        }
+        continue;
+      }
       if (active.waitOpen) {
         const bodyOpen = braceEvents.find((e) => (
           e.type === 'open'
@@ -268,7 +496,13 @@ export function parseJsTs(content, { isJsx = false } = {}) {
     }
   }
   if (active) active.endLine = lines.length;
-  for (const s of symbols) { delete s.waitOpen; delete s.needsParenOrArrow; }
+  for (const s of symbols) { delete s.waitOpen; delete s.needsParenOrArrow; delete s.trackBalanced; }
+  if (symbols.length === 0) {
+    const wrapped = parseJsTsWrapped(lines, isJsx);
+    if (wrapped.length > 0) return { imports: [...new Set(imports)], symbols: wrapped };
+    const regs = parseJsTsRegistrations(lines, isJsx);
+    if (regs.length > 0) return { imports: [...new Set(imports)], symbols: regs };
+  }
   return { imports: [...new Set(imports)], symbols };
 }
 
