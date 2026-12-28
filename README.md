@@ -1,57 +1,51 @@
-# tokensip (Agent Skill)
+# tokensip (Self-Contained Agent Skill)
 
 **Your coding agents keep re-reading the same full files — filling the context window and triggering `/compact` early.**
 
-This repository hosts the standalone **Agent Skill** ([`SKILL.md`](./SKILL.md)) for [`tokensip`](https://www.npmjs.com/package/tokensip) — a zero-dependency local CLI that serves **L0 maps → L1 skeletons → L2 exact symbols**, loading full L3 files only when editing.
+`tokensip` is a **100% self-contained, zero-dependency Agent Skill** with a bundled local CLI (`scripts/tokensip.mjs`) that serves **L0 maps → L1 skeletons → L2 exact symbols**, loading full L3 files only when editing. No npm package, no MCP daemon, and no API keys required.
 
-> The `tokensip` CLI source code is published on [npm](https://www.npmjs.com/package/tokensip) and preserved in git history at tag [`v0.2.7`](https://github.com/kampanat-gg/tokensip/tree/v0.2.7).
-
-[![npm version](https://img.shields.io/npm/v/tokensip)](https://www.npmjs.com/package/tokensip)
-[![Node >= 18](https://img.shields.io/node/v/tokensip)](https://www.npmjs.com/package/tokensip)
-[![0 dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](https://www.npmjs.com/package/tokensip)
+[![Node >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
+[![0 dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#)
+[![Self-contained Skill](https://img.shields.io/badge/Skill-self--contained-blue)](./SKILL.md)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 
 ![pstack × tokensip — -93% context loaded](https://raw.githubusercontent.com/kampanat-gg/tokensip/main/docs/hero.png)
 
 ## 1-Time Setup (Per Project — Runs Automatically Every Chat)
 
-No daemon, no `roots/list`, no MCP config, and zero tool-schema token overhead. Every shell call runs inside your active workspace directory automatically.
+### 1. Add the Skill straight from GitHub
 
-### 1. Install CLI once globally (optional, makes calls ~25ms)
-
-```bash
-npm i -g tokensip
-```
-
-Prefer zero install? Just prefix commands with `npx -y tokensip`.
-
-### 2. Add [`SKILL.md`](./SKILL.md) to a project
+Using `skills` CLI:
 
 ```bash
 npx skills add kampanat-gg/tokensip
 ```
 
-Or copy [`SKILL.md`](./SKILL.md) manually (single file — no `scripts/` needed):
+Or pure Git (zero npm / zero npx):
 
-| Client | Project Skill path |
+```bash
+git clone --depth 1 https://github.com/kampanat-gg/tokensip.git .agents/skills/tokensip && rm -rf .agents/skills/tokensip/.git
+```
+
+| Client | Skill folder |
 | :--- | :--- |
-| **Antigravity / Codex** | `.agents/skills/tokensip/SKILL.md` |
-| **Claude Code** | `.claude/skills/tokensip/SKILL.md` |
-| **Cursor** | `.cursor/skills/tokensip/SKILL.md` |
+| **Antigravity / Codex** | `.agents/skills/tokensip/` |
+| **Claude Code** | `.claude/skills/tokensip/` |
+| **Cursor** | `.cursor/skills/tokensip/` |
 
-### 3. Make it always-on (3-line rule — no need to type `/tokensip` every chat)
+### 2. Make it always-on (3-line rule — no need to type `/tokensip` every chat)
 
 A Skill alone loads on demand (or when invoked with `/tokensip`). Add this 3-line always-on rule once per project so the agent uses `tokensip` automatically in every chat:
 
 ```bash
 mkdir -p .agents/rules && cat <<'EOF' > .agents/rules/tokensip.md
-- Before opening full files, run `tokensip index --dir .` (zoom with `--dir <folder>`) or `tokensip find "<query>" --level 0`.
-- Read `tokensip pack <path>` (L1) for structure and `tokensip extract "<path>#<heading|symbol|json.path|L10-L50>"` (L2) for exact slices.
-- Only run `tokensip extract <path> --level 3` or read the raw file when editing, verifying exact lines, or for short files (`<100` lines) / known edit targets.
+- Before opening full files, run `node .agents/skills/tokensip/scripts/tokensip.mjs index --dir .` (zoom with `--dir <folder>`) or `find "<query>" --level 0`.
+- Read `pack <path>` (L1) for structure and `extract "<path>#<heading|symbol|json.path|L10-L50>"` (L2) for exact slices.
+- Only run `extract <path> --level 3` or read the raw file when editing, verifying exact lines, or for short files (`<100` lines) / known edit targets.
 EOF
 ```
 
-For Claude Code or Cursor, paste the same 3 lines into `CLAUDE.md` or `.cursorrules`.
+For Claude Code or Cursor, paste the same 3 lines into `CLAUDE.md` or `.cursorrules` (adjusting the script path to `.claude/skills/...` or `.cursor/skills/...`).
 
 ### Trigger with `/tokensip` (optional shortcuts)
 
@@ -72,7 +66,7 @@ You can also invoke the Skill explicitly anytime:
 See the `L0` repo map right away without changing any config:
 
 ```bash
-npx -y tokensip index --dir . --scope code
+node .agents/skills/tokensip/scripts/tokensip.mjs index --dir . --scope code
 ```
 
 Example output on `tokensip@0.2.7`'s own `src/` files:
@@ -88,8 +82,9 @@ src/stats.mjs | js | 137L | sym: readStats, recordSavings, computeSummary, forma
 
 ## Why `tokensip`?
 
+- **100% self-contained** — bundled right inside `scripts/` (`~110 KB`), runs directly with `node` (`>= 18`), no npm registry needed.
 - **0 LLM tokens & 0 embeddings to index** — deterministic parsers + local BM25, no vector DB or API keys.
-- **0 runtime dependencies** — fast `npm i -g` / `npx` startup on Node >= 18, 100% offline/local.
+- **0 runtime dependencies** — instant local startup, 100% offline/local.
 - **Lossless escalation** — `L0` repo map → `L1` bodyless skeleton → `L2` exact symbol/heading/line-range → `L3` full file only when editing.
 - **Docs + Code + Data** — Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, TOML, plus Unicode/Thai-aware BM25 search.
 
@@ -130,7 +125,7 @@ As a Skill, only the short frontmatter description loads until activated.
 | `L2` | Exact `#heading` section or `L10-L50` | Exact symbol, SQL object, JSON dot-path, or `L10-L50` | Inspect one rule or function |
 | `L3` | Full file (lossless) | Full file (lossless) | Edit or verify exact lines |
 
-Above `80` active files, `tokensip index` automatically switches to a folder rollup. Pass `--dir` to zoom into a subfolder or `--flat` to list every file.
+Above `80` active files, `index` automatically switches to a folder rollup. Pass `--dir` to zoom into a subfolder or `--flat` to list every file.
 
 ## Supported Formats
 
@@ -149,13 +144,15 @@ Respects `.gitignore` (including nested files and `!` negation) and `.tokensipig
 
 ## CLI Reference
 
+Run via `node <skill-dir>/scripts/tokensip.mjs <command>`:
+
 ```text
-tokensip index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
-tokensip pack <path> [--dir .] [--json]
-tokensip extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
-tokensip find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--json]
-tokensip stats [--json]
-tokensip check [--dir docs] [--ttl 180] [--strict]
+index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
+pack <path> [--dir .] [--json]
+extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
+find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--include-deprecated] [--json]
+stats [--json]
+check [--dir docs] [--ttl 180] [--strict]
 ```
 
 ## Optional: Packs, Lifecycle & CI Check
@@ -178,7 +175,7 @@ SRC: src/auth/jwt.mjs:12-88
 Validate packs in CI:
 
 ```bash
-npx -y tokensip check --dir docs --ttl 180 --strict
+node .agents/skills/tokensip/scripts/tokensip.mjs check --dir docs --ttl 180 --strict
 ```
 
 Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` tok), `[DOC-STALE]` (warn, past `--ttl` days), `[PACK-STALE-REF]` (warn, points to deprecated/superseded doc).
@@ -188,5 +185,7 @@ Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` 
 - **100% local:** zero runtime dependencies, zero network calls, zero telemetry.
 - **Boundary guards:** blocks external and intra-root symlink escapes, dotfiles/`.env`, ignored paths, and respects `--dir`/`--scope` containment across index, pack, extract, and search.
 - **Safe previews & stats:** redacts sensitive keys (`key`/`secret`/`token`/`pass`/`auth`) in JSON/YAML/TOML `L1` skeletons; `.tokensip/stats.json` stores numeric counters only.
+
+> The previous full CLI + MCP source archive is preserved in git history at tag [`v0.2.7`](https://github.com/kampanat-gg/tokensip/tree/v0.2.7).
 
 Apache-2.0 © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)
