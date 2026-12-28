@@ -1,19 +1,21 @@
-# tokensip (Self-Contained Agent Skill)
+# tokensip
 
-**Your coding agents keep re-reading the same full files — filling the context window and triggering `/compact` early.**
-
-`tokensip` is a **100% self-contained, zero-dependency Agent Skill** with a bundled local CLI (`scripts/tokensip.mjs`) that serves **L0 maps → L1 skeletons → L2 exact symbols**, loading full L3 files only when editing. No npm package, no MCP daemon, and no API keys required.
+**Sip tokens, don't gulp them.** A self-contained, zero-dependency Agent Skill (`Node >= 18`) that keeps coding agents from re-reading full files and triggering `/compact` early.
 
 [![Node >= 18](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
-[![0 dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#)
+[![0 dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#why-tokensip)
 [![Self-contained Skill](https://img.shields.io/badge/Skill-self--contained-blue)](./SKILL.md)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](./LICENSE)
 
+[Quick Start](#quick-start) · [How It Works](#how-it-works) · [Benchmarks](#benchmarks) · [Commands](#cli-reference) · [Security](#security-privacy--license) · [`llms.txt`](./llms.txt)
+
 ![pstack × tokensip — -93% context loaded](https://raw.githubusercontent.com/kampanat-gg/tokensip/main/docs/hero.png)
 
-## 1-Time Setup (Per Project — Runs Automatically Every Chat)
+## Quick Start
 
-### 1. Add the Skill straight from GitHub
+Two steps, once per project. No npm package, no MCP daemon, no API keys, and zero tool-schema token overhead.
+
+### 1. Add the Skill from GitHub
 
 Using `skills` CLI:
 
@@ -21,7 +23,7 @@ Using `skills` CLI:
 npx skills add kampanat-gg/tokensip
 ```
 
-Or pure Git (zero npm / zero npx):
+Or pure Git (zero npm / npx):
 
 ```bash
 git clone --depth 1 https://github.com/kampanat-gg/tokensip.git .agents/skills/tokensip && rm -rf .agents/skills/tokensip/.git
@@ -33,9 +35,9 @@ git clone --depth 1 https://github.com/kampanat-gg/tokensip.git .agents/skills/t
 | **Claude Code** | `.claude/skills/tokensip/` |
 | **Cursor** | `.cursor/skills/tokensip/` |
 
-### 2. Make it always-on (3-line rule — no need to type `/tokensip` every chat)
+### 2. Optional: Make it always-on (3-line rule)
 
-A Skill alone loads on demand (or when invoked with `/tokensip`). Add this 3-line always-on rule once per project so the agent uses `tokensip` automatically in every chat:
+A Skill loads on demand (or when triggered with `/tokensip`). Add this 3-line rule once per project so your agent uses `tokensip` automatically in every chat:
 
 ```bash
 mkdir -p .agents/rules && cat <<'EOF' > .agents/rules/tokensip.md
@@ -45,25 +47,21 @@ mkdir -p .agents/rules && cat <<'EOF' > .agents/rules/tokensip.md
 EOF
 ```
 
-For Claude Code or Cursor, paste the same 3 lines into `CLAUDE.md` or `.cursorrules` (adjusting the script path to `.claude/skills/...` or `.cursor/skills/...`).
+For Claude Code or Cursor, paste the same 3 lines into `CLAUDE.md` or `.cursorrules` (adjust the script path to `.claude/skills/...` or `.cursor/skills/...`).
 
-### Trigger with `/tokensip` (optional shortcuts)
+### Trigger anytime with `/tokensip`
 
-You can also invoke the Skill explicitly anytime:
+| Shortcut | What it runs |
+| :--- | :--- |
+| `/tokensip` | `L0` repo map + progressive `L0 → L3` workflow |
+| `/tokensip index [dir]` | Map the repo or zoom into a subfolder |
+| `/tokensip find <query>` | Local BM25 search (`L1` packs/skeletons) |
+| `/tokensip pack <path>` | `L1` bodyless skeleton or Markdown pack |
+| `/tokensip extract <path#symbol\|L10-L50>` | `L2` exact slice |
+| `/tokensip stats` | Local 1:1 token savings report |
+| `/tokensip check [dir]` | CI pack/doc drift check |
 
-```text
-/tokensip                                      # L0 map + progressive L0→L3 workflow
-/tokensip index [dir]                          # zoom into a folder
-/tokensip find <query>                         # BM25 search (L1 packs/skeletons)
-/tokensip pack <path>                          # L1 skeleton or Markdown pack
-/tokensip extract <path#symbol|L10-L50>        # L2 exact slice
-/tokensip stats                                # local token savings report
-/tokensip check [dir]                          # CI pack/doc drift check
-```
-
-### Preview your repo first
-
-See the `L0` repo map right away without changing any config:
+### Preview your repo
 
 ```bash
 node .agents/skills/tokensip/scripts/tokensip.mjs index --dir . --scope code
@@ -80,17 +78,30 @@ src/mcp.mjs | js | 606L | sym: handleToolCall, resolveMcpRoot, startMcpServer…
 src/stats.mjs | js | 137L | sym: readStats, recordSavings, computeSummary, formatStatsReport…
 ```
 
+## How It Works
+
+Agents read progressively from `L0` to `L3` instead of dumping entire files into context:
+
+| Level | Markdown (`.md`) | Code / SQL / JSON | When to use |
+| :--- | :--- | :--- | :--- |
+| `L0` | 1-line stub (path, title, status, est. tok) | 1-line stub (path, exports/symbols, lines) | Locate relevant files first |
+| `L1` | Semantic pack or auto-summary | Bodyless skeleton (signatures, classes, tables, keys) | Read structure without bodies |
+| `L2` | Exact `#heading` section or `L10-L50` | Exact symbol, SQL object, JSON dot-path, or `L10-L50` | Inspect one rule or function |
+| `L3` | Full file (lossless) | Full file (lossless) | Edit, verify exact lines, or files `<100` lines |
+
+Above `80` active files, `index` automatically switches to a folder rollup. Pass `--dir` to zoom into a subfolder or `--flat` to list every file.
+
 ## Why `tokensip`?
 
-- **100% self-contained** — bundled right inside `scripts/` (`~110 KB`), runs directly with `node` (`>= 18`), no npm registry needed.
+- **100% self-contained** — bundled in `scripts/` (`~110 KB`), runs directly with `node` (`>= 18`), zero npm dependency.
 - **0 LLM tokens & 0 embeddings to index** — deterministic parsers + local BM25, no vector DB or API keys.
 - **0 runtime dependencies** — instant local startup, 100% offline/local.
-- **Lossless escalation** — `L0` repo map → `L1` bodyless skeleton → `L2` exact symbol/heading/line-range → `L3` full file only when editing.
+- **Lossless escalation** — `L0` map → `L1` skeleton → `L2` exact slice → `L3` full file only when editing.
 - **Docs + Code + Data** — Markdown, JS/TS/JSX/TSX, Python, Go, Rust, SQL, JSON, YAML, TOML, plus Unicode/Thai-aware BM25 search.
 
-## Why It Works: Before vs. After
+## Benchmarks
 
-On a 4-subagent coding loop (Explorer → Designer → Builder → Verifier, `pstack` / `gstack` style) measured against `tokensip@0.2.7`'s own codebase (Suite C):
+4-subagent coding loop (Explorer → Designer → Builder → Verifier, `pstack` / `gstack` style) measured against `tokensip@0.2.7`'s own codebase (Suite C):
 
 | Subagent | `tokensip` Strategy | `read_file` | With `tokensip` | Saved |
 | :--- | :--- | ---: | ---: | ---: |
@@ -115,17 +126,6 @@ Single-task benchmarks (Suite A & B):
 | Monorepo test (200 files) · `L0` auto-rollup | — | 69 tok (5 folders) | — |
 
 As a Skill, only the short frontmatter description loads until activated.
-
-## How Progressive Sipping Works
-
-| Level | Markdown (`.md`) | Code / SQL / JSON | When to use |
-| :--- | :--- | :--- | :--- |
-| `L0` | 1-line stub (path, title, status, est. tok) | 1-line stub (path, exports/symbols, lines) | Locate relevant files first |
-| `L1` | Semantic pack or auto-summary | Bodyless skeleton (signatures, classes, tables, keys) | Read structure without bodies |
-| `L2` | Exact `#heading` section or `L10-L50` | Exact symbol, SQL object, JSON dot-path, or `L10-L50` | Inspect one rule or function |
-| `L3` | Full file (lossless) | Full file (lossless) | Edit or verify exact lines |
-
-Above `80` active files, `index` automatically switches to a folder rollup. Pass `--dir` to zoom into a subfolder or `--flat` to list every file.
 
 ## Supported Formats
 
@@ -155,7 +155,7 @@ stats [--json]
 check [--dir docs] [--ttl 180] [--strict]
 ```
 
-## Optional: Packs, Lifecycle & CI Check
+## Optional: Docs Packs & CI Check
 
 Markdown works with zero edits. For key specs, add YAML frontmatter to hide replaced docs and an HTML comment pack returned verbatim at `L1`:
 
@@ -185,7 +185,6 @@ Checks: `[PACK-BROKEN-REF]` (error, missing file), `[PACK-BLOAT]` (warn, `>250` 
 - **100% local:** zero runtime dependencies, zero network calls, zero telemetry.
 - **Boundary guards:** blocks external and intra-root symlink escapes, dotfiles/`.env`, ignored paths, and respects `--dir`/`--scope` containment across index, pack, extract, and search.
 - **Safe previews & stats:** redacts sensitive keys (`key`/`secret`/`token`/`pass`/`auth`) in JSON/YAML/TOML `L1` skeletons; `.tokensip/stats.json` stores numeric counters only.
-
-> The previous full CLI + MCP source archive is preserved in git history at tag [`v0.2.7`](https://github.com/kampanat-gg/tokensip/tree/v0.2.7).
+- **Machine-readable index:** [`llms.txt`](./llms.txt) · **Legacy CLI/MCP source archive:** tag [`v0.2.7`](https://github.com/kampanat-gg/tokensip/tree/v0.2.7).
 
 Apache-2.0 © 2026 [Kampanat Namkorn](https://github.com/kampanat-gg)
