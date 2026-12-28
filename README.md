@@ -35,15 +35,16 @@ git clone --depth 1 https://github.com/kampanat-gg/tokensip.git .agents/skills/t
 | **Claude Code** | `.claude/skills/tokensip/` |
 | **Cursor** | `.cursor/skills/tokensip/` |
 
-### 2. Optional: Make it always-on (3-line rule)
+### 2. Optional: Make it always-on (4-line rule)
 
-A Skill loads on demand (or when triggered with `/tokensip`). Add this 3-line rule once per project so your agent uses `tokensip` automatically in every chat:
+A Skill loads on demand (or when triggered with `/tokensip`). Add this 4-line rule once per project so your agent uses `tokensip` automatically for both **input** and **output** savings:
 
 ```bash
 mkdir -p .agents/rules && cat <<'EOF' > .agents/rules/tokensip.md
 - Before opening full files, run `node .agents/skills/tokensip/scripts/tokensip.mjs index --dir .` (zoom with `--dir <folder>`) or `find "<query>" --level 0`.
-- Read `pack <path>` (L1) for structure and `extract "<path>#<heading|symbol|json.path|L10-L50>"` (L2) for exact slices.
+- Batch reads in 1 call: `pack <path...>` (L1) for structure and `extract "<path#heading|symbol|json.path|L10-L50>" ...` (L2) for exact slices (add `--budget <tok>` if output may be large).
 - Only run `extract <path> --level 3` or read the raw file when editing, verifying exact lines, or for short files (`<100` lines) / known edit targets.
+- Sip output too: cite `path:L10-L30` instead of pasting long code blocks, and keep subagent handoffs compact (`<= 200` tok: `GOAL / FINDINGS / SRC / NEXT`).
 EOF
 ```
 
@@ -56,8 +57,8 @@ For Claude Code or Cursor, paste the same 3 lines into `CLAUDE.md` or `.cursorru
 | `/tokensip` | `L0` repo map + progressive `L0 → L3` workflow |
 | `/tokensip index [dir]` | Map the repo or zoom into a subfolder |
 | `/tokensip find <query>` | Local BM25 search (`L1` packs/skeletons) |
-| `/tokensip pack <path>` | `L1` bodyless skeleton or Markdown pack |
-| `/tokensip extract <path#symbol\|L10-L50>` | `L2` exact slice |
+| `/tokensip pack <path...>` | `L1` bodyless skeleton(s) or Markdown pack(s) in 1 call |
+| `/tokensip extract <path#symbol\|L10-L50> ...` | `L2` exact slice(s) in 1 call |
 | `/tokensip stats` | Local 1:1 token savings report |
 | `/tokensip check [dir]` | CI pack/doc drift check |
 
@@ -89,7 +90,15 @@ Agents read progressively from `L0` to `L3` instead of dumping entire files into
 | `L2` | Exact `#heading` section or `L10-L50` | Exact symbol, SQL object, JSON dot-path, or `L10-L50` | Inspect one rule or function |
 | `L3` | Full file (lossless) | Full file (lossless) | Edit, verify exact lines, or files `<100` lines |
 
-Above `80` active files, `index` automatically switches to a folder rollup. Pass `--dir` to zoom into a subfolder or `--flat` to list every file.
+Above `80` active files, `index` automatically switches to a folder rollup. Pass `--dir` to zoom into a subfolder, `--flat` to list every file, or `--budget <tok>` to cap output size.
+
+### Output Sipping (Round-Trip Savings)
+
+Output tokens typically cost **3–5× more** than input tokens and feed straight back into the next turn's context:
+- **Batch reads:** run `pack a.ts b.ts` or `extract "a.ts#fnA" "b.ts#fnB"` in one command instead of paying multiple turn round-trips.
+- **Cite, don't echo:** reference `path:L10-L30` instead of pasting full code blocks back in replies.
+- **Targeted edits:** patch changed lines rather than rewriting whole files.
+- **Compact handoffs (`<= 200` tok):** between subagents, pass `GOAL / FINDINGS / SRC / NEXT` packs.
 
 ## Why `tokensip`?
 
@@ -147,10 +156,10 @@ Respects `.gitignore` (including nested files and `!` negation) and `.tokensipig
 Run via `node <skill-dir>/scripts/tokensip.mjs <command>`:
 
 ```text
-index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--json]
-pack <path> [--dir .] [--json]
-extract <path[#section|symbol|json.path|L10-L50]> [--level 2|3] [--dir .]
-find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--include-deprecated] [--json]
+index [--dir .] [--scope all|docs|code] [--level 0|1] [--flat] [--include-deprecated] [--budget <tok>] [--json]
+pack <path...> [--dir .] [--budget <tok>] [--json]
+extract <path[#section|symbol|json.path|L10-L50]...> [--level 2|3] [--dir .] [--budget <tok>]
+find "<query>" [--dir .] [--scope all|docs|code] [--top 5] [--level 0|1|2] [--include-deprecated] [--budget <tok>] [--json]
 stats [--json]
 check [--dir docs] [--ttl 180] [--strict]
 ```
