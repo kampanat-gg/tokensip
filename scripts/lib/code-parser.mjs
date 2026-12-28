@@ -261,7 +261,8 @@ function parseJsTsWrapped(lines, isJsx) {
 
     const { braceEvents } = scanJsLine(raw, st, isJsx);
     if (!inWrapper && depthBefore === 0 && st.depth >= 1) {
-      const openZero = braceEvents.find((e) => e.type === 'open' && e.depthBefore === 0);
+      const openZeros = braceEvents.filter((e) => e.type === 'open' && e.depthBefore === 0);
+      const openZero = openZeros[openZeros.length - 1];
       if (openZero) {
         inWrapper = true;
         wrapperParenDepth = openZero.parenDepth;
